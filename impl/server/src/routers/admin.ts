@@ -72,14 +72,13 @@ export function adminRouter(
   const genDaily: GenDailyFn = opts.genDaily ?? generateDailyArticles;
   const report: RunReportFn = opts.report ?? defaultRunReport(db, cfg, engineCfg);
 
-  app.post("/api/admin/login", async (c) => {
-    const body = await c.req.json<{ username?: string; password?: string }>();
-    const token = adminService.login(db, cfg, body.username ?? "", body.password ?? "");
-    return c.json(ok({ token }));
-  });
-
-  // 除 login（公开放行）外全部 /api/admin/* 需 Admin 认证
+  // 全部 /api/admin/* 需要本地 role=admin（身份来自 Veritix 签名头）
   app.use("/api/admin/*", requireAdminAuth(db, cfg));
+
+  app.get("/api/admin/me", (c) => {
+    const admin = c.get("adminUser")!;
+    return c.json(ok({ user_id: admin.userId, username: admin.username, role: "admin" }));
+  });
 
   // ---------- 用户 / 配额 / 用量 ----------
 
@@ -87,18 +86,18 @@ export function adminRouter(
     return c.json(ok(adminService.listUsers(db, cfg)));
   });
 
-  app.post("/api/admin/users/:phone/ban", async (c) => {
+  app.post("/api/admin/users/:user_id/ban", async (c) => {
     const body = await readJson<{ reason?: string }>(c);
-    adminService.setStatus(db, c.req.param("phone"), "banned", body.reason);
+    adminService.setStatus(db, c.req.param("user_id"), "banned", body.reason);
     return c.json(ok({}));
   });
 
-  app.post("/api/admin/users/:phone/unban", (c) => {
-    adminService.setStatus(db, c.req.param("phone"), "normal", null);
+  app.post("/api/admin/users/:user_id/unban", (c) => {
+    adminService.setStatus(db, c.req.param("user_id"), "normal", null);
     return c.json(ok({}));
   });
 
-  app.put("/api/admin/users/:phone/quota", async (c) => {
+  app.put("/api/admin/users/:user_id/quota", async (c) => {
     const body = await readJson<{ word_daily?: unknown }>(c);
     const wd = body.word_daily;
     // 只接受正整数或 null（null = 清覆盖）：非数字会被 SQLite 当 TEXT 存储，
@@ -106,7 +105,17 @@ export function adminRouter(
     if (wd !== null && (typeof wd !== "number" || !Number.isInteger(wd) || wd <= 0)) {
       throw badRequest("word_daily must be a positive integer or null");
     }
-    adminService.setQuota(db, c.req.param("phone"), wd);
+    adminService.setQuota(db, c.req.param("user_id"), wd);
+    return c.json(ok({}));
+  });
+
+  app.put("/api/admin/users/:user_id/role", async (c) => {
+    const admin = c.get("adminUser")!;
+    const body = await readJson<{ role?: unknown }>(c);
+    if (body.role !== "user" && body.role !== "admin") {
+      throw badRequest("role must be user or admin");
+    }
+    adminService.setRole(db, c.req.param("user_id"), body.role, admin.userId);
     return c.json(ok({}));
   });
 

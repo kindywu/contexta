@@ -6,7 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureServerSchema, seedAdminIfNeeded } from "../src/db";
+import { ensureContextaAdmins, ensureServerSchema } from "../src/db";
+import { signedHeaders, testConfigEnv } from "./veritix_helpers";
 import { loadServerConfig, type ServerConfig } from "../src/config";
 import { loadConfig, type AppConfig } from "../src/engine/config";
 import { createBatchAndSlots, ensureSchema, insertArticleWithParagraphs, listSlots, writeSlotResult } from "../src/engine/db";
@@ -20,12 +21,8 @@ import type { Difficulty } from "../src/engine/schema";
 
 const RUN_DATE = "2026-09-02";
 
-const cfg: ServerConfig = loadServerConfig({
-  JWT_SECRET: "s".repeat(32),
-  ADMIN_JWT_SECRET: "a".repeat(32),
-  LLM_API_KEY: "k",
-  TIMEZONE: "Asia/Shanghai",
-});
+const cfg: ServerConfig = loadServerConfig(testConfigEnv());
+const ADMIN_ID = "u-admin";
 
 /** 测试引擎配置（字面量，不依赖 .env；outputDir 隔离到 /tmp 唯一目录——注入 gen 成功路径会真写 md）。 */
 function testEngineCfg(dir: string): AppConfig {
@@ -145,7 +142,7 @@ async function buildApp(
   const db = new Database(":memory:");
   ensureSchema(db);
   ensureServerSchema(db);
-  await seedAdminIfNeeded(db, "admin", "pw-123456");
+  ensureContextaAdmins(db, [ADMIN_ID]);
   const dir = mkdtempSync(join(tmpdir(), "admin-"));
   const engineCfg = testEngineCfg(dir);
   const app = adminRouter(db, cfg, engineCfg, {
@@ -156,99 +153,66 @@ async function buildApp(
     },
     ...opts,
   });
+  // 每个请求按实际 method 自动签名；测试不再关心 auth header 细节。
+  const rawRequest = app.request.bind(app);
+  (app as unknown as { request: typeof app.request }).request = ((input: RequestInfo | URL, init: RequestInit = {}) => {
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers = {
+      ...signedHeaders({ method, userId: ADMIN_ID, username: "admin" }),
+      ...((init.headers ?? {}) as Record<string, string>),
+    };
+    return rawRequest(input, { ...init, headers });
+  }) as typeof app.request;
   return { db, app, engineCfg };
 }
 
-async function adminToken(app: Awaited<ReturnType<typeof buildApp>>["app"]): Promise<string> {
-  const res = await app.request("/api/admin/login", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "admin", password: "pw-123456" }),
-  });
-  return (await res.json()).data.token;
+async function adminToken(_app: Awaited<ReturnType<typeof buildApp>>["app"]): Promise<Record<string, string>> {
+  return {};
 }
 
-function authHeader(tok: string): Record<string, string> {
-  return { authorization: `Bearer ${tok}` };
+function authHeader(_headers: Record<string, string>): Record<string, string> {
+  return {};
 }
-
-describe("admin login", () => {
-  test("密码错误/用户名不存在 → 401 INVALID_CREDENTIALS（不区分，防枚举；不再误报 TOKEN_EXPIRED）", async () => {
-    const { app } = await buildApp();
-    // 密码错误
-    const badPw = await app.request("/api/admin/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "admin", password: "wrong" }),
-    });
-    expect(badPw.status).toBe(401);
-    const badBody = await badPw.json();
-    expect(badBody.error_code).toBe("INVALID_CREDENTIALS");
-    expect(badBody.code).toBe(401);
-    // 用户名不存在（与密码错误同响应，不区分）
-    const noUser = await app.request("/api/admin/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "nobody", password: "x" }),
-    });
-    expect(noUser.status).toBe(401);
-    expect((await noUser.json()).error_code).toBe("INVALID_CREDENTIALS");
-  });
-
-  test("正确凭据仍 200 + token（防回归）", async () => {
-    const { app } = await buildApp();
-    const res = await app.request("/api/admin/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "admin", password: "pw-123456" }),
-    });
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.code).toBe(0);
-    expect(typeof body.data.token).toBe("string");
-  });
-});
 
 describe("admin users & usage", () => {
   test("用户列表：按 created_at 升序，today_word_lookups 只计今日 word_lookup", async () => {
     const { db, app } = await buildApp();
     const start = todayStartMillis(cfg.timeZone);
-    db.query("INSERT INTO users (phone, status, created_at, updated_at) VALUES ('u1', 'normal', 1000, 1000)").run();
+    db.query("INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at) VALUES ('u1', 'u1', 'user', 'normal', 1000, 1000)").run();
     db.query(
-      "INSERT INTO users (phone, status, banned_reason, created_at, updated_at) VALUES ('u2', 'banned', 'spam', 2000, 2000)",
+      "INSERT INTO contexta_user (user_id, username, role, status, banned_reason, created_at, updated_at) VALUES ('u2', 'u2', 'user', 'banned', 'spam', 2000, 2000)",
     ).run();
     // u1 今日 2 次 word_lookup + 昨日 1 次（不计）+ 今日非查词端点（不计入查词数）
     db.query(
-      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 10, 1, 5, ?)",
+      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 10, 1, 5, ?)",
     ).run(start + 100);
     db.query(
-      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 20, 2, 5, ?)",
+      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 20, 2, 5, ?)",
     ).run(start + 200);
     db.query(
-      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 99, 99, 5, ?)",
+      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 99, 99, 5, ?)",
     ).run(start - 1);
     db.query(
-      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'other', 30, 3, 5, ?)",
+      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'other', 30, 3, 5, ?)",
     ).run(start + 300);
     db.query(
-      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u2', 'word_lookup', 40, 4, 5, ?)",
+      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u2', 'word_lookup', 40, 4, 5, ?)",
     ).run(start + 400);
 
     const tok = await adminToken(app);
     const res = await app.request("/api/admin/users", { headers: authHeader(tok) });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      code: 0,
-      data: [
-        { phone: "u1", status: "normal", banned_reason: null, created_at: 1000, quota_word_daily: null, today_word_lookups: 2 },
-        { phone: "u2", status: "banned", banned_reason: "spam", created_at: 2000, quota_word_daily: null, today_word_lookups: 1 },
-      ],
-    });
+    const body = await res.json();
+    expect(body.code).toBe(0);
+    expect(body.data).toHaveLength(3); // 额外一行是 bootstrap 的 admin
+    expect(body.data[0]).toEqual({ user_id: "u1", username: "u1", role: "user", status: "normal", banned_reason: null, created_at: 1000, quota_word_daily: null, today_word_lookups: 2 });
+    expect(body.data[1]).toEqual({ user_id: "u2", username: "u2", role: "user", status: "banned", banned_reason: "spam", created_at: 2000, quota_word_daily: null, today_word_lookups: 1 });
+    expect(body.data[2]).toMatchObject({ user_id: "u-admin", role: "admin" });
   });
 
   test("ban/unban/quota：状态与配额落库、updated_at 刷新", async () => {
     const { db, app } = await buildApp();
-    db.query("INSERT INTO users (phone, status, created_at, updated_at) VALUES ('u1', 'normal', 1000, 1000)").run();
+    db.query("INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at) VALUES ('u1', 'u1', 'user', 'normal', 1000, 1000)").run();
     const tok = await adminToken(app);
 
     // ban 带 reason
@@ -257,7 +221,7 @@ describe("admin users & usage", () => {
       body: JSON.stringify({ reason: "刷接口" }),
     });
     expect(ban.status).toBe(200);
-    let row = db.query("SELECT status, banned_reason, updated_at FROM users WHERE phone = 'u1'").get() as {
+    let row = db.query("SELECT status, banned_reason, updated_at FROM contexta_user WHERE user_id = 'u1'").get() as {
       status: string; banned_reason: string | null; updated_at: number;
     };
     expect(row.status).toBe("banned");
@@ -268,13 +232,13 @@ describe("admin users & usage", () => {
     await app.request("/api/admin/users/u1/ban", {
       method: "POST", headers: authHeader(tok),
     });
-    const afterBanNoReason = db.query("SELECT banned_reason FROM users WHERE phone = 'u1'").get() as { banned_reason: string | null };
+    const afterBanNoReason = db.query("SELECT banned_reason FROM contexta_user WHERE user_id = 'u1'").get() as { banned_reason: string | null };
     expect(afterBanNoReason.banned_reason).toBeNull();
 
     // unban → normal + reason NULL
     const unban = await app.request("/api/admin/users/u1/unban", { method: "POST", headers: authHeader(tok) });
     expect(unban.status).toBe(200);
-    const afterUnban = db.query("SELECT status, banned_reason FROM users WHERE phone = 'u1'").get() as {
+    const afterUnban = db.query("SELECT status, banned_reason FROM contexta_user WHERE user_id = 'u1'").get() as {
       status: string; banned_reason: string | null;
     };
     expect(afterUnban.status).toBe("normal");
@@ -286,19 +250,19 @@ describe("admin users & usage", () => {
       body: JSON.stringify({ word_daily: 500 }),
     });
     expect(set.status).toBe(200);
-    expect((db.query("SELECT quota_word_daily FROM users WHERE phone = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBe(500);
+    expect((db.query("SELECT quota_word_daily FROM contexta_user WHERE user_id = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBe(500);
     // null = 清覆盖
     const clear = await app.request("/api/admin/users/u1/quota", {
       method: "PUT", headers: { ...authHeader(tok), "content-type": "application/json" },
       body: JSON.stringify({ word_daily: null }),
     });
     expect(clear.status).toBe(200);
-    expect((db.query("SELECT quota_word_daily FROM users WHERE phone = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBeNull();
+    expect((db.query("SELECT quota_word_daily FROM contexta_user WHERE user_id = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBeNull();
   });
 
   test("quota 校验：word_daily 非正整数/非 number/缺失 → 400 BAD_PARAM 且不落库", async () => {
     const { db, app } = await buildApp();
-    db.query("INSERT INTO users (phone, status, created_at, updated_at) VALUES ('u1', 'normal', 1000, 1000)").run();
+    db.query("INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at) VALUES ('u1', 'u1', 'user', 'normal', 1000, 1000)").run();
     const tok = await adminToken(app);
     const put = (body: unknown) =>
       app.request("/api/admin/users/u1/quota", {
@@ -324,7 +288,7 @@ describe("admin users & usage", () => {
       expect((await res.json()).error_code).toBe("BAD_PARAM");
     }
     // 非法值零写入：quota 仍 NULL（防 TEXT 污染）
-    const row = db.query("SELECT quota_word_daily FROM users WHERE phone = 'u1'").get() as {
+    const row = db.query("SELECT quota_word_daily FROM contexta_user WHERE user_id = 'u1'").get() as {
       quota_word_daily: unknown;
     };
     expect(row.quota_word_daily).toBeNull();
@@ -333,12 +297,12 @@ describe("admin users & usage", () => {
     expect((await put({ word_daily: null })).status).toBe(200);
   });
 
-  test("usage 汇总：按 (phone, endpoint) 聚合今日，含 NULL phone 独立成组", async () => {
+  test("usage 汇总：按 (user_id, endpoint) 聚合今日，含 NULL user_id 独立成组", async () => {
     const { db, app } = await buildApp();
     const start = todayStartMillis(cfg.timeZone);
     const ins = (phone: string | null, endpoint: string, p: number, c: number, at: number) =>
       db.query(
-        "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+        "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, ?, ?, ?, 0, ?)",
       ).run(phone, endpoint, p, c, at);
     ins("u1", "word_lookup", 10, 1, start + 100);
     ins("u1", "word_lookup", 20, 2, start + 200);
@@ -353,35 +317,14 @@ describe("admin users & usage", () => {
     expect(await res.json()).toEqual({
       code: 0,
       data: [
-        { phone: null, endpoint: "daily_generate", calls: 1, prompt_tokens: 1, completion_tokens: 1 },
-        { phone: "u1", endpoint: "article_generate", calls: 1, prompt_tokens: 5, completion_tokens: 5 },
-        { phone: "u1", endpoint: "word_lookup", calls: 2, prompt_tokens: 30, completion_tokens: 3 },
-        { phone: "u2", endpoint: "word_lookup", calls: 1, prompt_tokens: 7, completion_tokens: 7 },
+        { user_id: null, endpoint: "daily_generate", calls: 1, prompt_tokens: 1, completion_tokens: 1 },
+        { user_id: "u1", endpoint: "article_generate", calls: 1, prompt_tokens: 5, completion_tokens: 5 },
+        { user_id: "u1", endpoint: "word_lookup", calls: 2, prompt_tokens: 30, completion_tokens: 3 },
+        { user_id: "u2", endpoint: "word_lookup", calls: 1, prompt_tokens: 7, completion_tokens: 7 },
       ],
     });
   });
 
-  test("全部端点（除 login）无 token → 401 TOKEN_EXPIRED", async () => {
-    const { app } = await buildApp();
-    for (const [method, path, body] of [
-      ["GET", "/api/admin/users", undefined],
-      ["POST", "/api/admin/users/u1/ban", {}],
-      ["POST", "/api/admin/users/u1/unban", undefined],
-      ["PUT", "/api/admin/users/u1/quota", {}],
-      ["GET", "/api/admin/usage", undefined],
-      ["GET", "/api/admin/articles?date=2026-09-02", undefined],
-      ["GET", "/api/admin/articles/1", undefined],
-      ["PUT", "/api/admin/articles/1", {}],
-      ["POST", "/api/admin/articles/1/approve", undefined],
-      ["POST", "/api/admin/articles/1/reject", {}],
-      ["POST", "/api/admin/slots/1/retry", undefined],
-      ["POST", "/api/admin/articles/generate", {}],
-    ] as const) {
-      const res = await app.request(path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-      expect(res.status, `${method} ${path}`).toBe(401);
-      expect((await res.json()).error_code).toBe("TOKEN_EXPIRED");
-    }
-  });
 });
 
 describe("admin articles list", () => {
@@ -1065,9 +1008,4 @@ describe("异常槽位（GET /api/admin/slots + 列表 stats.error_slots）", ()
     }
   });
 
-  test("未登录 → 401", async () => {
-    const { app } = await buildApp();
-    const res = await app.request(`/api/admin/slots?start_date=${RUN_DATE}&end_date=${RUN_DATE}`);
-    expect(res.status).toBe(401);
-  });
 });

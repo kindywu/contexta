@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { useRoute, useRouter } from 'vue-router'
-import { computed } from 'vue'
-import { clearToken } from '../api'
+import { useRoute } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { api, type AdminMe } from '../api'
 
-const router = useRouter()
 const route = useRoute()
-
 const selectedKey = computed(() => route.path)
+const me = ref<AdminMe | null>(null)
 
-function onLogout() {
-  clearToken()
-  router.replace('/login')
-}
+onMounted(async () => {
+  try {
+    me.value = await api.me()
+  } catch {
+    // 拦截器已提示“请通过 Veritix 客户端访问”
+  }
+})
 </script>
 
 <template>
@@ -33,7 +35,10 @@ function onLogout() {
     <a-layout>
       <a-layout-header class="header">
         <span class="header-title">{{ route.meta.title || '' }}</span>
-        <a-button type="text" class="logout" @click="onLogout">退出登录</a-button>
+        <span class="identity">
+          <template v-if="me">{{ me.username }} · {{ me.role }}</template>
+          <template v-else>未认证</template>
+        </span>
       </a-layout-header>
       <a-layout-content class="content">
         <router-view />
@@ -62,6 +67,10 @@ function onLogout() {
 .header-title {
   font-size: 18px;
   font-weight: 600;
+}
+.identity {
+  color: #6b7280;
+  font-size: 13px;
 }
 .content {
   margin: 24px;

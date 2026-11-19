@@ -105,29 +105,20 @@ impl/server/
 | `article_paragraphs` | id PK、article_id FK、paragraph_index（0 基）、text_en、text_zh | UNIQUE(article_id, paragraph_index) |
 | `batch_slots` | id PK、batch_id FK、run_date、slot_index、difficulty、thread_id、status CHECK(`pending`/`success`/`rejected`/`error`)、attempts（图内实际生成轮数）、article_id FK 可空、error_message（失败/拒绝原因：基础话术 + 具体明细——违规条目/命中内容/来源 URL，可空——新数据落库，旧库启动幂等补列）、updated_at | UNIQUE(batch_id, slot_index)；索引 `(run_date)`；**槽位 = 文章占位**：每天 3 难度 × 5 篇 = 15 槽 |
 
-### 3.2 服务端 7 表 + article_review
+### 3.2 服务端表 + article_review（Veritix 硬切版）
+
+> 2026-11 硬切：删除 `users` / `admin_user` / `device_sessions` / `device_evictions`；`contexta_user` 只保留业务属性，身份来自 Veritix 签名头。
 
 | 表 | 关键列 | 约束/索引 |
 |---|---|---|
-| `users` | phone **PK**、status（normal/banned）、banned_reason、quota_word_daily（null=全局默认）、quota_article_daily（null=全局默认 `DEFAULT_ARTICLE_QUOTA_DAILY=5`）、created_at、updated_at | 长期实体；时间戳 Unix millis INTEGER |
-| `admin_user` | username **PK**、password_hash（argon2id）、created_at、updated_at | — |
-| `device_sessions` | id PK、phone、device_id、**device_name**（客户端登录上报的机型名；可空 = 旧版本 App / 老会话行未上报，展示降级「未知设备」）、issued_at、last_active_at | UNIQUE(phone, device_id)；索引 `(phone)`；`device_name TEXT` 由 `ensureServerSchema` 幂等补列统一添加（CREATE TABLE 中未声明；见下） |
-| `usage_log` | id PK、phone（可空=服务端任务侧）、endpoint（word_lookup/…）、prompt_tokens、completion_tokens、latency_ms、created_at | 索引 `(phone, created_at)`、`(created_at)`；流水账 |
+| `contexta_user` | user_id **PK**（Veritix users.id）、username、role CHECK(`user`/`admin`)、status CHECK(`normal`/`banned`)、banned_reason、quota_word_daily、quota_article_daily、created_at、updated_at | 长期实体；不存密码/token/设备 |
+| `role_audit` | id PK、ts、actor_user_id、target_user_id、from_role、to_role、created_at | 角色变更流水 |
+| `usage_log` | id PK、user_id（可空=服务端任务侧）、endpoint、prompt_tokens、completion_tokens、latency_ms、created_at | 索引 `(user_id, created_at)`、`(created_at)` |
 | `word_lookup_cache` | word **PK**、result_json、created_at | 跨用户共享缓存 |
-| `article_delivery` | id PK、phone、device_id、difficulty、article_id FK articles、delivery_date（yyyy-MM-dd TEXT）、created_at | UNIQUE(phone, article_id)——同一 phone（含重装换 device_id / 多设备）**永不重复投同一篇**（学习者是"人"，不读相同文章）；索引 `(phone, difficulty, delivery_date)`（同日冻结查询）；流水账（投放账本） |
-| `device_evictions` | id PK、phone、device_id（被结束会话的设备）、device_name（被结束设备的机型**快照**，可空）、reason CHECK(`evicted`/`relogin`)、ended_at（会话失效时刻，毫秒）、by_device_id（下手设备；relogin 时 = 本机）、by_device_name（下手设备机型快照，可空）、by_issued_at（下手设备本次登录的 `issued_at`）、created_at | 索引 `(phone, device_id, ended_at)`（401 detail 查找：该 phone×设备在 token 签发时刻之后的最近一条结束事件）；**流水账（db:TYPE）**——写入后不再修改，by_* 为快照字段（不引用当前会话状态，会话行删除后仍可解释历史） |
-| `article_review` | id PK、article_id **UNIQUE** FK articles、slot_id FK batch_slots、status CHECK(`pending_review`/`approved`/`rejected`/`rejected_final`)、reject_reason、reviewed_by、reviewed_at、created_at、updated_at | 索引 `(slot_id)`；**审核行挂在文章上**，一篇文章至多一行（重生成产生新文章 → 新行，旧行保留为历史） |
+| `article_delivery` | id PK、user_id、difficulty、article_id FK articles、delivery_date、created_at | UNIQUE(user_id, article_id)；索引 `(user_id, difficulty, delivery_date)` |
+| `article_review` | id PK、article_id **UNIQUE** FK articles、slot_id FK batch_slots、status CHECK(...)、reject_reason、reviewed_by、reviewed_at、created_at、updated_at | 索引 `(slot_id)`；审核行挂在文章上 |
 
-**`device_name` 的补列路径**（2026-09-18）：该列**不在** `CREATE TABLE device_sessions` 的 DDL 里，由 `ensureServerSchema` 末尾的补列分支统一添加——`PRAGMA table_info(device_sessions)` 查不到 `device_name` 就 `ALTER TABLE device_sessions ADD COLUMN device_name TEXT`（新库与存量库走同一路径；重复执行幂等）。对齐 `engine/db.ts` 的旧库补列模式；**重启自愈**，一次性 `/tmp` 补丁脚本仅为例外场景（见 config-and-deploy §5.2）。
-
-**`device_evictions` 写入时机**（唯一写入方是 `authService.login`；`logout` **不写**）：
-
-| 场景 | reason | 被结束方（device_id/device_name） | 下手方（by_*） |
-|---|---|---|---|
-| 第 3 台登录，挤掉 `issued_at` 最旧的会话 | `evicted` | 被删会话行（删除前快照） | 本次登录设备 + 其落库 `issued_at` |
-| 同 `device_id` 重登（旧 token 因 `iat` 落后失效） | `relogin` | 本机旧会话（`previous.device_name` 快照） | 本机（`device_name ?? previous.device_name`） |
-
-`by_device_name` 回退规则：本次登录未上报机型名时，回退本机已存会话的 `device_name`（`previous?.device_name`），都没有才留 null（不臆造）。`ended_at` 取本次登录的 `now`——与下手设备 `issued_at` 同刻事件（代码判定用 `ended_at >= token.iat`，见 §6）。
+**旧库迁移**：`ensureServerSchema` 检测到旧 `users` 表时，直接删除旧用户态表（`users`/`admin_user`/`device_sessions`/`device_evictions`/旧 `usage_log`/旧 `article_delivery`），再按上表重建；文章/段落/槽位/审核保留。迁移前必须备份 `contexta.db`。
 
 ### 3.3 langgraph.sqlite（检查点）
 
@@ -328,47 +319,25 @@ flowchart TD
 - **解析**：`parseWordLookup`（`src/llm/lookup_parser.ts`，XML 容错解析）：`<spelling>`/`<phonetic>`/`<sense>`/`<example>`（en/zh），无 `<spelling>` 时用首个成对根标签兜底（仅接受单词/词组形态）；**1-3 个 sense、每 sense 0-2 个 example 是 prompt 指令**（`src/llm/prompt.ts` 的 system 提示），parser 不强制封顶——按实际出现次数全量解析；字段映射为 App JSON 契约（`senses[].part_of_speech/chinese_meaning/english_definition/examples[].sentence_en/sentence_zh/is_primary`，order_index 1 起）。prompt 内嵌（`src/llm/prompt.ts`，对齐 001-init.sql 种子原文；TS 无 prompt 表——管理端不可编辑）。
 - **查词 LLM 端点复用**：与文章生成共用同一 `LLM_API_KEY`/`LLM_BASE_URL`/`LLM_MODEL`；文章引擎走 `@langchain/openai` ChatOpenAI（jsonMode 结构化输出, maxTokens=64000——deepseek 思考模型 reasoning_content 消耗输出预算，缺省上限过小会吃光预算导致解析失败），查词走轻量 `driverChat`（无 LangChain）。
 
-## 6. 认证与账号体系
+## 6. 认证与账号体系（Veritix 硬切）
 
-- **应用端**：phone = 账号，免密直登（beta 简化，保留 `code` 字段预留升级验证码）。`device_sessions` 为权威状态（非 JWT 黑名单）：每 phone 至多 **2 个**活跃会话（`MAX_ACTIVE_DEVICES = 2`；登录按 `(issued_at DESC, id DESC)` 最新 2 条保留，其余被删）；`issued_at` 按 phone 全局单调（`MAX(issued_at)+1` 与墙钟取大，防时钟回拨/同毫秒并发），token 的 `iat` = 实际落库的 `issued_at`（毫秒）——**重登即令旧 token 失效**（`resolveAuthUser` 精确比对 `iat == issued_at`，不等 → 401 EVICTED）。多设备登录提示的完整链路（预览 → 确认 → 登录 → 账本 → 被挤方 401 detail）见 §6.1。
-- **管理员**：独立 `admin_user` 表（argon2id）+ `POST /api/admin/login` → admin JWT（claim `role: admin`，TTL **12 小时**——App token 30 天）；`/api/admin/*` 在提取器层校验 role（非 admin → 401 TOKEN_EXPIRED，不区分用户名或密码错误——防枚举）。
-- **封禁**：`resolveAuthUser` 先查封禁再查会话——被封禁账号得 **403 BANNED**（而非 401 EVICTED）；login 同样封禁检查先于会话（被封禁账号登录也得 403 BANNED）。
-- **seed**：`ADMIN_INIT_PASSWORD` 设置时启动 seed `admin`（无该 username 行才插入，重复调用不覆盖既有密码）；seed 后可移出 .env。
+Contexta **不再有**自己的登录、JWT、设备会话或管理员密码表。身份由 Veritix 隧道注入的 `X-Veritix-*` 签名头建立：
 
-### 6.1 多设备登录提示（2026-09-18）
-
-「预览 → 确认 → 登录 → 账本 → 被挤方 401 detail」的完整链路：
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant N as App(新设备)
-    participant S as Server(authService)
-    participant DB as contexta.db
-    participant O as App(旧设备)
-
-    N->>S: POST /api/auth/login/preview {phone, device_id}
-    Note over S: 纯模拟不落库：previewEvictions<br/>本机以伪 issued_at 参与 (issued_at DESC, id DESC) 排序<br/>保留前 2，其余 = 将被挤（0/1 条）
-    S-->>N: {evicted:[{device_id, device_name, issued_at, last_active_at}]}
-    N->>N: 会挤人 → 确认框；用户取消 = 不登录、不挤人
-    N->>S: POST /api/auth/login {phone, device_id, device_name?}
-    Note over S: 自动注册 → 封禁检查(403 BANNED)<br/>issued_at = max(MAX(issued_at)+1, now)<br/>upsert 本机会话（device_name 用 COALESCE 不覆盖旧值）
-    S->>DB: 同 device_id 重登 → INSERT device_evictions(reason='relogin', by=本机)
-    S->>DB: 对每个被挤行 INSERT device_evictions(reason='evicted', by=本机快照)
-    S->>DB: DELETE 被挤会话行（保留最新 2）
-    S-->>N: {token, expires_at, evicted:[本次实际被删会话]}
-    Note over N: 实际 evicted ≠ 预览 → 提示差异（并发）
-    O->>S: 下次请求（冷启动校验 GET /api/auth/me 或任一受保护接口）
-    Note over S: resolveAuthUser：先封禁后会话<br/>sessionIssuedAt != token.iat → 401 EVICTED<br/>evictionDetail：ended_at >= token.iat 的最近一条
-    S-->>O: 401 {error_code: EVICTED, detail:{reason, ended_at, by:{device_id, device_name, issued_at}}}
-    Note over O: 清 token + 一次性弹窗（谁在何时登录）
+```text
+Veritix Client（隧道登录）
+  → Gateway 用 service api_key 按请求签名
+  → Contexta 验签（HMAC + 时间窗 + nonce）
+  → loadOrCreateContextaUser(user_id, username)  // 默认 role=user
+  → 设置 c.set("identity", { userId, username, role })
 ```
 
-- **预览**（`POST /api/auth/login/preview`，公开，同 login）：`authService.previewEvictions` 用与登录**同一个** `pickEvicted` 函数（避免两处规则漂移）——把本机以伪 `issued_at = max(MAX+1, now)` 并入快照排序，取 `(issued_at DESC, id DESC)` 前 2 为保留集，其余为"将被挤"。**不落库、无副作用**（预览后原 token 仍有效）。本机已是活跃 2 台之一（重登只刷新自己）→ `evicted: []`。
-- **登录**：`login` 返回 `{token, evicted}`——`evicted` = 本次**实际被删除**的会话（客户端据此发现"预览为空却挤了人"的并发差异）。`device_name` 可选（旧版本 App 不传 → NULL），upsert 时 `device_name = COALESCE(excluded.device_name, device_sessions.device_name)` **不覆盖**已存名字。
-- **账本**：被删会话 → `reason='evicted'`；同 device_id 重登（旧 token 因 iat 落后失效）→ `reason='relogin'`；`logout` 删除会话行但**不写账本**（主动登出的旧 token 得 401 无 detail，不编造"被挤下线"）。
-- **被挤方 401 detail**：`resolveAuthUser` 判 EVICTED 时调 `evictionDetail(db, phone, deviceId, claims.iat)`——取 `ended_at >= token.iat` 的最近一条（**含同刻**：`issued_at` 单调 +1 抬升，端到端极快时 `ended_at == token.iat` 完全可能；严格早于签发时刻的是更早旧会话，不作为本次失效原因）；查到 → `detail{reason, ended_at, by{device_id, device_name, issued_at}}`，查不到（logout / 老数据）→ 无 detail，客户端降级通用文案。
-- **`device_evictions` / `device_sessions.device_name` 的列与写入语义**见 §3.2。
+- **应用端身份**：`identity.userId` / `identity.username`；角色来自 `contexta_user.role`，不来自请求头。
+- **管理员**：`role='admin'`；`/api/admin/*` 先验签再查角色，非 admin → 403 FORBIDDEN。
+- **封禁**：验签后查 `contexta_user.status`，banned → 403 BANNED。
+- **初始管理员**：`CONTEXTA_ADMIN_USER_IDS`（Veritix UUID）启动时幂等 upsert 为 admin，并写 `role_audit`；`admin` 用户名只用于初始化解析，授权只认 user_id。
+- **无签名头/错签/超窗/重放**：401 `IDENTITY_REQUIRED`；`/api/health` 公开。
+- **不再存在**：`/api/auth/login`、`/api/auth/login/preview`、`/api/auth/logout`、`/api/admin/login`、`JWT_SECRET`、`ADMIN_JWT_SECRET`、`ADMIN_INIT_PASSWORD`。
+- **App 影响**：硬切后 Flutter App 直连 `/api/*` 会 401，直到 Phase 2 接入 Veritix Token。
 
 ## 7. 统一 envelope 与 error_code 表
 
@@ -436,37 +405,35 @@ sequenceDiagram
 
 ## 10. 端点清单（以 routers 为准）
 
-### 应用端（App JWT，`resolveAuthUser`）
+> 所有 `/api/*`（除 `/api/health`）都要求 Veritix 签名头；`/api/admin/*` 额外要求本地 `role=admin`。
 
-> 认证公开放行：`POST /api/auth/login` 与 `POST /api/auth/login/preview`；其余应用端端点均经 `requireAppAuth` 拦截。
+### 应用端（Veritix 签名头）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/auth/login` | `{phone, device_id, device_name?, code?}`（缺 phone/device_id → 400 BAD_PARAM）→ `{token, expires_at, evicted:[{device_id, device_name, issued_at, last_active_at}]}`；自动注册、2 设备挤掉（`evicted` = 本次实际被删会话，见 §6） |
-| POST | `/api/auth/login/preview` | 登录预览（公开，同 login）：`{phone, device_id}` → `{evicted:[…]}`；**纯模拟不落库**，此刻登录将被挤掉的设备（见 §6） |
-| POST | `/api/auth/logout` | 删除会话行（body `{device_id?}`） |
-| GET | `/api/auth/me` | `{phone}` |
+| GET | `/api/auth/me` | `{user_id, username, role}`（身份来自签名头） |
 | POST | `/api/llm/word-lookup` | `{word}` → WordDetail（查词兜底，§5 链路） |
 | GET | `/api/articles/delivery?difficulty=LOW\|MEDIUM\|HIGH&count=3` | 文章投放（同日冻结 / 游标 / 未读补位 / 配额截断 / 记账；见 §4.3） |
 
-### 管理员（admin JWT，`resolveAdminAuth`）
+### 管理员（签名头 + `contexta_user.role=admin`）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/admin/login` | `{username, password}`（argon2id）→ `{token}` |
-| GET | `/api/admin/users` | 用户列表（含每人今日查词次数 `today_word_lookups`） |
-| POST | `/api/admin/users/:phone/ban` | 封禁（body `{reason?}`） |
-| POST | `/api/admin/users/:phone/unban` | 解封 |
-| PUT | `/api/admin/users/:phone/quota` | 查词配额覆盖（`{word_daily}`，null 清覆盖回落全局默认） |
-| GET | `/api/admin/usage` | 今日用量汇总（按 `(phone, endpoint)` 聚合次数/token） |
+| GET | `/api/admin/me` | `{user_id, username, role}` |
+| GET | `/api/admin/users` | 用户列表（含每人今日查词次数 `today_word_lookups`、role） |
+| POST | `/api/admin/users/:user_id/ban` | 封禁（body `{reason?}`） |
+| POST | `/api/admin/users/:user_id/unban` | 解封 |
+| PUT | `/api/admin/users/:user_id/quota` | 查词配额覆盖（`{word_daily}`，null 清覆盖回落全局默认） |
+| PUT | `/api/admin/users/:user_id/role` | 角色变更（`{role}`；最后一个管理员不可降级） |
+| GET | `/api/admin/usage` | 今日用量汇总（按 `(user_id, endpoint)` 聚合次数/token） |
 | GET | `/api/admin/articles` | 槽位审核视图（`?date=&status=`，缺省今日） |
 | GET | `/api/admin/articles/:id` | 文章详情（全行列 + 段落 order_index 1 起 + review + 所属槽位；含 `source_url`） |
 | PUT | `/api/admin/articles/:id` | 审核期编辑（`{title, paragraphs:[{english_text, chinese_translation}]}`；守卫见 §4.2） |
 | POST | `/api/admin/articles/:id/approve` | 审核通过（守卫 + 条件 UPDATE） |
 | POST | `/api/admin/articles/:id/reject` | 审核拒绝（`{reason?}`；未达上限 → 同步 await 补生成） |
-| GET | `/api/admin/slots` | 异常槽位列表（`?start_date=&end_date=`，缺省当日；返回时间段内非 success 槽位——含无文章行的 error 槽；行含 `error_message` 具体原因（明细见 §4.1），管理端"异常槽位"摘要/原因展示/重跑入口数据源） |
-| POST | `/api/admin/slots/:id/retry` | 槽位重跑（error/rejected 槽位；`retrySlot`；**SSE 进度流**——progress/done/error 事件 + 8s 心跳，客户端 fetch 流解析；守卫失败仍为 JSON 400/404） |
-| POST | `/api/admin/articles/generate` | 手动补生成 `{date}`（严格 ISO 校验，非法 400） |
+| GET | `/api/admin/slots` | 异常槽位列表（`?start_date=&end_date=`，缺省当日） |
+| POST | `/api/admin/slots/:id/retry` | 槽位重跑（error/rejected；SSE 进度流） |
+| POST | `/api/admin/articles/generate` | 手动补生成 `{date}` |
 
 ### 无鉴权
 

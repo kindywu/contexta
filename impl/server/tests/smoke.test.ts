@@ -22,10 +22,9 @@ function makeApp(adminDistDir?: string) {
   ensureSchema(db);
   ensureServerSchema(db);
   const cfg = loadServerConfig({
-    JWT_SECRET: "s".repeat(32),
-    ADMIN_JWT_SECRET: "a".repeat(32),
     LLM_API_KEY: "k",
     TIMEZONE: TZ,
+    VERITIX_API_KEY: "0123456789abcdef0123456789abcdef",
   });
   const engineCfg = {
     ...loadConfig({ LLM_API_KEY: "k", TIMEZONE: TZ }),
@@ -58,17 +57,6 @@ describe("buildApp 服务组装冒烟", () => {
     expect(await res.json()).toEqual({ code: 0, data: { status: "ok" } });
   });
 
-  test("POST /api/auth/login 畸形 JSON → 400 BAD_PARAM（SyntaxError 映射）", async () => {
-    const app = makeApp();
-    const res = await app.request("/api/auth/login", { method: "POST", body: "{" });
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({
-      code: 400,
-      message: "invalid JSON body",
-      error_code: "BAD_PARAM",
-    });
-  });
-
   test("dist 不存在：GET /admin 与 /admin/* 均为 200 占位文案", async () => {
     const app = makeApp(missingDistDir());
     const root = await app.request("/admin");
@@ -99,25 +87,25 @@ describe("buildApp 服务组装冒烟", () => {
     expect(res.headers.get("location")).toBe("/admin");
   });
 
-  test("GET /api/articles/delivery 无 token → 401 TOKEN_EXPIRED（路由已挂 + 鉴权生效）", async () => {
+  test("GET /api/articles/delivery 无签名头 → 401 IDENTITY_REQUIRED（路由已挂 + 鉴权生效）", async () => {
     const app = makeApp();
     const res = await app.request("/api/articles/delivery?difficulty=LOW&count=3");
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({
       code: 401,
       message: "unauthorized",
-      error_code: "TOKEN_EXPIRED",
+      error_code: "IDENTITY_REQUIRED",
     });
   });
 
-  test("POST /api/llm/word-lookup 无 token → 401 TOKEN_EXPIRED（路由已挂 + 鉴权生效）", async () => {
+  test("POST /api/llm/word-lookup 无签名头 → 401 IDENTITY_REQUIRED（路由已挂 + 鉴权生效）", async () => {
     const app = makeApp();
     const res = await app.request("/api/llm/word-lookup", { method: "POST" });
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({
       code: 401,
       message: "unauthorized",
-      error_code: "TOKEN_EXPIRED",
+      error_code: "IDENTITY_REQUIRED",
     });
   });
 });

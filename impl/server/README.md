@@ -2,7 +2,7 @@
 
 Contexta 英语学习 App 的服务端（Bun/TS）：LLM API key 只存服务端，提供查词兜底（含配额/缓存/用量账本）与**每日文章生成**（LangGraph 引擎 + LangGraph checkpoint 断点续跑）+ 管理员审核（槽位视图）+ App 每日同步。单进程部署（Hono + 静态托管 Vue3 管理页）。
 
-> 技术栈：Bun + Hono 4 + `bun:sqlite`（WAL）+ LangGraph/LangChain + jsonwebtoken（HS256）+ zod。TS 直接运行，无编译步骤。架构见 [docs/architecture.md](docs/architecture.md)，配置与部署见 [docs/config-and-deploy.md](docs/config-and-deploy.md)。
+> 技术栈：Bun + Hono 4 + `bun:sqlite`（WAL）+ LangGraph/LangChain + zod。TS 直接运行，无编译步骤。身份由 Veritix 隧道注入的签名头建立（Contexta 不再签发/验证 JWT）。架构见 [docs/architecture.md](docs/architecture.md)，配置与部署见 [docs/config-and-deploy.md](docs/config-and-deploy.md)。
 
 ## 快速启动
 
@@ -14,8 +14,9 @@ bun install
 
 # 配置：复制 .env.example 并填入必填项
 cp .env.example .env
-# 必填：LLM_API_KEY、JWT_SECRET（>=32 字符，openssl rand -hex 32）、TIMEZONE（须与系统时区一致）
-# 首次启动建议设 ADMIN_INIT_PASSWORD（seed 管理员 admin 后可移除）
+# 必填：LLM_API_KEY、TIMEZONE（须与系统时区一致）
+# Veritix 身份：VERITIX_API_KEY（veritix-gateway service-key-issue 输出的一次性 key）
+# 初始管理员：CONTEXTA_ADMIN_USER_IDS=<admin 的 Veritix user_id>
 
 # 启动
 bun run src/main.ts
@@ -23,8 +24,8 @@ bun run src/main.ts
 
 启动后：
 - 健康检查：`GET http://localhost:8080/api/health` → `{"code":0,"data":{"status":"ok"}}`
-- 管理页：`http://localhost:8080/admin`（首次启动前设 `ADMIN_INIT_PASSWORD` 即 seed 管理员 `admin`）
-- 启动自动：建库建表（幂等）→ seed admin → 监听服务（**启动不生成文章**）；每日 `DAILY_GENERATE_WINDOW`（默认 08:00-08:15）窗口内自动生成**当天** 15 篇，错过窗口跳过不补；生成日志 `logs/daily-<日期>.log`，请求访问日志按面分流 `logs/app-<日期>.log`（手机端）/ `logs/admin-<日期>.log`（管理端），通用服务日志 `logs/server-<日期>.log`（均 7 天轮转；stdout 中 app 青色 / admin 品红）
+- 管理页：经 Veritix 隧道访问 `http://contexta.local/admin`（身份来自签名头；不再有 Contexta 登录页）
+- 启动自动：建库建表（幂等）→ 绑定初始管理员 → 监听服务（**启动不生成文章**）；每日 `DAILY_GENERATE_WINDOW`（默认 08:00-08:15）窗口内自动生成**当天** 15 篇，错过窗口跳过不补；生成日志 `logs/daily-<日期>.log`，请求访问日志按面分流 `logs/app-<日期>.log`（手机端）/ `logs/admin-<日期>.log`（管理端），通用服务日志 `logs/server-<日期>.log`（均 7 天轮转；stdout 中 app 青色 / admin 品红）
 - 时区硬闸：`TIMEZONE` 与系统当前时区不一致 → 启动失败（`timedatectl set-timezone Asia/Shanghai`）
 
 ## 测试

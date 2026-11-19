@@ -21,10 +21,10 @@ onMounted(load)
 
 <template>
   <a-card :loading="loading">
-    <a-table :data-source="rows" :pagination="false" row-key="phone" size="middle">
+    <a-table :data-source="rows" :pagination="false" row-key="user_id" size="middle">
       <a-table-column title="用户" width="200">
         <template #default="{ record }">
-          <span v-if="record.phone">{{ record.phone }}</span>
+          <span v-if="record.user_id">{{ record.user_id }}</span>
           <a-tag v-else color="purple">服务端任务</a-tag>
         </template>
       </a-table-column>

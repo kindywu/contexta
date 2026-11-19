@@ -1,46 +1,48 @@
 import type { Database } from "bun:sqlite";
 
 /**
- * 服务端表（对齐旧 001-init.sql，时间戳 Unix millis INTEGER）。
- * 与引擎 4 表共用同一库：调用方先 `ensureSchema(db)`（引擎），再 `ensureServerSchema(db)`。
- * article_review 的 article_id/slot_id 引用由引擎 ensureSchema 创建的 articles(id)/batch_slots(id)。
- * article_delivery（2026-09-03 文章投放）：账户×文章的交付账本；UNIQUE(phone, article_id)——同一 phone 号（含重装换 device_id / 多设备）永不重复投同一篇（学习者是"人"，不读相同文章）；device_id 仅记录交付设备，不参与冻结/游标/已读逻辑（均按 phone×难度）。
+ * 服务端表（Veritix 硬切版）。
+ *
+ * Contexta 不再保存密码、JWT 会话或设备会话；身份来自 Veritix 转发的签名头。
+ * `contexta_user` 只保留业务属性：角色、封禁、配额、用户名快照。
+ * `usage_log` / `article_delivery` 的用户键从 phone 改为 Veritix user_id。
+ *
+ * 迁移策略（已确认）：清空用户态，不保留 legacy，不做 phone → user_id 映射；
+ * 文章/段落/槽位/审核等引擎表保留。检测到旧 `users` 表时，直接删除旧用户态表，
+ * 再按新结构重建。迁移前必须备份 contexta.db。
  */
 const SERVER_DDL: string[] = [
-  `CREATE TABLE IF NOT EXISTS users (
-    phone TEXT PRIMARY KEY,
-    status TEXT NOT NULL DEFAULT 'normal',
+  `CREATE TABLE IF NOT EXISTS contexta_user (
+    user_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','admin')),
+    status TEXT NOT NULL DEFAULT 'normal' CHECK (status IN ('normal','banned')),
     banned_reason TEXT,
     quota_word_daily INTEGER,
     quota_article_daily INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
-  `CREATE TABLE IF NOT EXISTS admin_user (
-    username TEXT PRIMARY KEY,
-    password_hash TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS device_sessions (
+  `CREATE TABLE IF NOT EXISTS role_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    phone TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    issued_at INTEGER NOT NULL,
-    last_active_at INTEGER NOT NULL,
-    UNIQUE(phone, device_id)
+    ts INTEGER NOT NULL,
+    actor_user_id TEXT NOT NULL,
+    target_user_id TEXT NOT NULL,
+    from_role TEXT,
+    to_role TEXT NOT NULL,
+    created_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_device_sessions_phone ON device_sessions(phone)`,
+  `CREATE INDEX IF NOT EXISTS idx_role_audit_target ON role_audit(target_user_id, ts DESC)`,
   `CREATE TABLE IF NOT EXISTS usage_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    phone TEXT,
+    user_id TEXT,
     endpoint TEXT NOT NULL,
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     latency_ms INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_usage_phone_created ON usage_log(phone, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_usage_user_created ON usage_log(user_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_log(created_at)`,
   `CREATE TABLE IF NOT EXISTS word_lookup_cache (
     word TEXT PRIMARY KEY,
@@ -62,76 +64,80 @@ const SERVER_DDL: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_article_review_slot ON article_review(slot_id)`,
   `CREATE TABLE IF NOT EXISTS article_delivery (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    phone TEXT NOT NULL,
-    device_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
     difficulty TEXT NOT NULL,
     article_id INTEGER NOT NULL REFERENCES articles(id),
     delivery_date TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    UNIQUE(phone, article_id)
+    UNIQUE(user_id, article_id)
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_article_delivery_client_date
-    ON article_delivery(phone, difficulty, delivery_date)`,
-  `CREATE TABLE IF NOT EXISTS device_evictions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    phone TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    device_name TEXT,
-    reason TEXT NOT NULL CHECK (reason IN ('evicted','relogin')),
-    ended_at INTEGER NOT NULL,
-    by_device_id TEXT NOT NULL,
-    by_device_name TEXT,
-    by_issued_at INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_device_evictions_lookup
-    ON device_evictions(phone, device_id, ended_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_article_delivery_user_date
+    ON article_delivery(user_id, difficulty, delivery_date)`,
 ];
 
-/** 幂等建服务端表：逐条 run（CREATE TABLE / INDEX 均 IF NOT EXISTS）。 */
+/**
+ * 幂等建服务端表。检测到旧 `users` 表时执行一次性“清空用户态”迁移：
+ * 删除旧用户表、设备会话、旧 usage_log / article_delivery，再按新结构重建。
+ * 只影响用户态，不动文章/段落/槽位/审核。
+ */
 export function ensureServerSchema(db: Database): void {
+  const legacy = db
+    .query("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
+    .get() as { name: string } | undefined;
+  if (legacy) {
+    db.run("DROP TABLE IF EXISTS usage_log");
+    db.run("DROP TABLE IF EXISTS article_delivery");
+    db.run("DROP TABLE IF EXISTS device_sessions");
+    db.run("DROP TABLE IF EXISTS device_evictions");
+    db.run("DROP TABLE IF EXISTS admin_user");
+    db.run("DROP TABLE IF EXISTS users");
+  }
   for (const stmt of SERVER_DDL) {
     db.run(stmt);
   }
-  // 存量库补列（幂等建表不覆盖已存在的表；模式对齐 engine/db.ts 的旧库补列）：
-  // device_sessions.device_name —— 多设备登录提示（2026-09-18）新增，客户端登录时上报机型名
-  const sessionCols = db.query(`PRAGMA table_info(device_sessions)`).all() as { name: string }[];
-  if (!sessionCols.some((c) => c.name === "device_name")) {
-    db.run(`ALTER TABLE device_sessions ADD COLUMN device_name TEXT`);
-  }
 }
 
 /**
- * 无该 username 行才插入 admin（argon2id 哈希）；返回是否新插。
- * 重复调用返回 false 且不覆盖既有密码。
+ * 启动引导：确保 CONTEXTA_ADMIN_USER_IDS 中的用户是 Contexta 管理员。
+ * 以 Veritix user_id 为准；不自动把“第一个登录用户”提升为管理员。
+ * 这是 additive 的：只授予 admin，不降级其他用户。
  */
-export async function seedAdminIfNeeded(
+export function ensureContextaAdmins(db: Database, userIds: string[]): number {
+  const now = Date.now();
+  let count = 0;
+  for (const raw of userIds) {
+    const userId = raw.trim();
+    if (userId.length === 0) continue;
+    const existing = db
+      .query("SELECT role FROM contexta_user WHERE user_id = ?")
+      .get(userId) as { role: string } | undefined;
+    db.query(
+      `INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at)
+       VALUES (?, ?, 'admin', 'normal', ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET role = 'admin', updated_at = excluded.updated_at`,
+    ).run(userId, userId, now, now);
+    db.query(
+      `INSERT INTO role_audit (ts, actor_user_id, target_user_id, from_role, to_role, created_at)
+       VALUES (?, 'system:bootstrap', ?, ?, 'admin', ?)`,
+    ).run(now, userId, existing?.role ?? null, now);
+    count += 1;
+  }
+  return count;
+}
+
+/** JIT：首次见到某个 Veritix 用户时建立业务档案，默认 user。 */
+export function loadOrCreateContextaUser(
   db: Database,
+  userId: string,
   username: string,
-  password: string,
-): Promise<boolean> {
-  const exists = db.query("SELECT 1 FROM admin_user WHERE username = ?").get(username);
-  if (exists) return false;
-  const hash = await Bun.password.hash(password, { algorithm: "argon2id" });
+): { user_id: string; username: string; role: string; status: string } {
   const now = Date.now();
   db.query(
-    "INSERT INTO admin_user (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)",
-  ).run(username, hash, now, now);
-  return true;
-}
-
-/**
- * 校验 admin 密码（argon2id verify）；行不存在或 verify 抛错 → false。
- * 用 verifySync 保持同步 boolean 签名（与 brief 测试的同步调用一致）。
- */
-export function verifyAdminPassword(db: Database, username: string, password: string): boolean {
-  const row = db
-    .query("SELECT password_hash FROM admin_user WHERE username = ?")
-    .get(username) as { password_hash: string } | undefined;
-  if (!row) return false;
-  try {
-    return Bun.password.verifySync(password, row.password_hash);
-  } catch {
-    return false;
-  }
+    `INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at)
+     VALUES (?, ?, 'user', 'normal', ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, updated_at = excluded.updated_at`,
+  ).run(userId, username, now, now);
+  return db
+    .query("SELECT user_id, username, role, status FROM contexta_user WHERE user_id = ?")
+    .get(userId) as { user_id: string; username: string; role: string; status: string };
 }

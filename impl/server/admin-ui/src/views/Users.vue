@@ -9,7 +9,7 @@ const users = ref<AdminUser[]>([])
 // 封禁弹窗
 const banState = reactive({
   open: false,
-  phone: '',
+  userId: '',
   reason: '',
   submitting: false,
 })
@@ -17,7 +17,7 @@ const banState = reactive({
 // 配额弹窗（null = 清覆盖，回落全局默认）
 const quotaState = reactive({
   open: false,
-  phone: '',
+  userId: '',
   wordDaily: undefined as number | undefined,
   submitting: false,
 })
@@ -38,7 +38,7 @@ async function load() {
 }
 
 function openBan(user: AdminUser) {
-  banState.phone = user.phone
+  banState.userId = user.user_id
   banState.reason = ''
   banState.open = true
 }
@@ -46,8 +46,8 @@ function openBan(user: AdminUser) {
 async function submitBan() {
   banState.submitting = true
   try {
-    await api.banUser(banState.phone, banState.reason)
-    message.success(`已封禁 ${banState.phone}`)
+    await api.banUser(banState.userId, banState.reason)
+    message.success(`已封禁 ${banState.userId}`)
     banState.open = false
     await load()
   } catch {
@@ -59,20 +59,20 @@ async function submitBan() {
 
 function confirmUnban(user: AdminUser) {
   Modal.confirm({
-    title: `确认解封 ${user.phone}？`,
+    title: `确认解封 ${user.username || user.user_id}？`,
     content: '解封后用户可正常使用 App。',
     okText: '解封',
     cancelText: '取消',
     onOk: async () => {
-      await api.unbanUser(user.phone)
-      message.success(`已解封 ${user.phone}`)
+      await api.unbanUser(user.user_id)
+      message.success(`已解封 ${user.username || user.user_id}`)
       await load()
     },
   })
 }
 
 function openQuota(user: AdminUser) {
-  quotaState.phone = user.phone
+  quotaState.userId = user.user_id
   quotaState.wordDaily = user.quota_word_daily ?? undefined
   quotaState.open = true
 }
@@ -81,8 +81,8 @@ async function submitQuota() {
   quotaState.submitting = true
   try {
     // 清空（undefined）→ null：清除覆盖，回落全局默认
-    await api.setQuota(quotaState.phone, quotaState.wordDaily ?? null)
-    message.success(`已更新 ${quotaState.phone} 的每日配额`)
+    await api.setQuota(quotaState.userId, quotaState.wordDaily ?? null)
+    message.success(`已更新 ${quotaState.userId} 的每日配额`)
     quotaState.open = false
     await load()
   } catch {
@@ -92,13 +92,35 @@ async function submitQuota() {
   }
 }
 
+async function toggleRole(user: AdminUser) {
+  const next = user.role === 'admin' ? 'user' : 'admin'
+  Modal.confirm({
+    title: `确认把 ${user.username || user.user_id} 设为${next === 'admin' ? '管理员' : '普通用户'}？`,
+    okText: '确认',
+    cancelText: '取消',
+    onOk: async () => {
+      await api.setRole(user.user_id, next)
+      message.success('角色已更新')
+      await load()
+    },
+  })
+}
+
 onMounted(load)
 </script>
 
 <template>
   <a-card :loading="loading">
-    <a-table :data-source="users" :pagination="{ pageSize: 20 }" row-key="phone" size="middle">
-      <a-table-column title="手机号" data-index="phone" width="160" />
+    <a-table :data-source="users" :pagination="{ pageSize: 20 }" row-key="user_id" size="middle">
+      <a-table-column title="用户名" data-index="username" width="150" />
+      <a-table-column title="用户 ID" data-index="user_id" width="220" />
+      <a-table-column title="角色" width="100">
+        <template #default="{ record }">
+          <a-tag :color="record.role === 'admin' ? 'blue' : 'default'">
+            {{ record.role === 'admin' ? '管理员' : '用户' }}
+          </a-tag>
+        </template>
+      </a-table-column>
       <a-table-column title="状态" width="90">
         <template #default="{ record }">
           <a-tag :color="record.status === 'banned' ? 'red' : 'green'">
@@ -125,10 +147,16 @@ onMounted(load)
           <template v-if="record.status === 'normal'">
             <a-button type="link" size="small" danger @click="openBan(record)">封禁</a-button>
             <a-button type="link" size="small" @click="openQuota(record)">改配额</a-button>
+            <a-button type="link" size="small" @click="toggleRole(record)">
+              {{ record.role === 'admin' ? '设为用户' : '设为管理员' }}
+            </a-button>
           </template>
           <template v-else>
             <a-button type="link" size="small" @click="confirmUnban(record)">解封</a-button>
             <a-button type="link" size="small" @click="openQuota(record)">改配额</a-button>
+            <a-button type="link" size="small" @click="toggleRole(record)">
+              {{ record.role === 'admin' ? '设为用户' : '设为管理员' }}
+            </a-button>
           </template>
         </template>
       </a-table-column>
@@ -144,7 +172,7 @@ onMounted(load)
     cancel-text="取消"
     @ok="submitBan"
   >
-    <p>用户：{{ banState.phone }}</p>
+    <p>用户：{{ banState.userId }}</p>
     <a-textarea
       v-model:value="banState.reason"
       placeholder="封禁原因（可选）"
@@ -163,7 +191,7 @@ onMounted(load)
     cancel-text="取消"
     @ok="submitQuota"
   >
-    <p>用户：{{ quotaState.phone }}</p>
+    <p>用户：{{ quotaState.userId }}</p>
     <a-input-number
       v-model:value="quotaState.wordDaily"
       :min="0"

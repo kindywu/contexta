@@ -12,7 +12,7 @@ import type { Context, Env } from "hono";
 import { serveStatic } from "hono/bun";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { DEFAULT_LOG_DIR, loadServerConfig, type ServerConfig } from "./config";
-import { ensureServerSchema, seedAdminIfNeeded } from "./db";
+import { ensureContextaAdmins, ensureServerSchema } from "./db";
 import { assertSystemTimezone, loadConfig, type AppConfig } from "./engine/config";
 import { ensureSchema } from "./engine/db";
 import { cleanupOldLogs, initLog } from "./engine/graph/log";
@@ -163,10 +163,8 @@ export async function main(): Promise<void> {
   ensureSchema(db);
   ensureServerSchema(db);
 
-  // 4) 初始 admin（ADMIN_INIT_PASSWORD 设置时 seed，无则跳过）
-  if (cfg.adminInitPassword) {
-    await seedAdminIfNeeded(db, "admin", cfg.adminInitPassword);
-  }
+  // 4) 管理员引导：以 Veritix user_id 为准（CONTEXTA_ADMIN_USER_IDS）
+  ensureContextaAdmins(db, cfg.contextaAdminUserIds);
 
   // 5) 组装 + 启动服务（TLS 证书配置了就 HTTPS，否则 HTTP——见 config.ts TLS_CERT_PATH）
   const app = buildApp(db, cfg, engineCfg);

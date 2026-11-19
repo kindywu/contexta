@@ -37,6 +37,9 @@ export function invalidCredentials(): ApiError {
 export function banned(message: string): ApiError {
   return new ApiError(403, 403, "BANNED", message);
 }
+export function forbidden(message = "forbidden"): ApiError {
+  return new ApiError(403, 403, "FORBIDDEN", message);
+}
 export function notFound(message: string): ApiError {
   return new ApiError(404, 404, "NOT_FOUND", message);
 }

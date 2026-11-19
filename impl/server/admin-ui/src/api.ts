@@ -3,41 +3,13 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import { message } from 'ant-design-vue'
 
-const TOKEN_KEY = 'ctx_admin_token'
-
-export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || ''
-}
-
-export function setToken(token: string) {
-  localStorage.setItem(TOKEN_KEY, token)
-}
-
-export function clearToken() {
-  localStorage.removeItem(TOKEN_KEY)
-}
-
-export function redirectLogin() {
-  clearToken()
-  // 走完整跳转，让路由守卫接管（避免直接 location 丢 SPA 状态）
-  if (location.pathname !== '/admin/login') {
-    location.href = '/admin/login'
-  }
-}
-
 const http = axios.create({
   baseURL: '/api/admin',
   timeout: 15_000, // 默认 15s；生成/重跑类接口单独覆盖为 5 分钟
 })
 
-http.interceptors.request.use((config) => {
-  const token = getToken()
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
-  return config
-})
-
+// 身份来自 Veritix 隧道注入的签名头，浏览器不保存任何 token。
+// 401 = 没有经过 Veritix 客户端/隧道，或签名不合法。
 http.interceptors.response.use(
   (resp) => {
     const body = resp.data
@@ -53,14 +25,9 @@ http.interceptors.response.use(
     const status: number | undefined = err.response?.status
     const data = err.response?.data
     if (status === 401) {
-      // INVALID_CREDENTIALS = 登录凭据错误（后端 admin login 专用）：显示具体文案且不跳登录
-      // （用户已在登录页；其余 401 = token 缺失/过期/被拒 → 清 token 回登录页）
-      if (data?.error_code === 'INVALID_CREDENTIALS') {
-        message.error('用户名或密码错误')
-      } else {
-        message.error('登录已过期，请重新登录')
-        redirectLogin()
-      }
+      message.error('未通过 Veritix 身份校验，请通过 Veritix 客户端访问')
+    } else if (status === 403 && data?.error_code === 'FORBIDDEN') {
+      message.error('需要管理员权限')
     } else if (data?.message) {
       message.error(data.message)
     } else if (err.code === 'ECONNABORTED') {
@@ -75,7 +42,9 @@ http.interceptors.response.use(
 // ---- 类型（与后端 admin API 契约一致；键名精确 snake_case） ----
 
 export interface AdminUser {
-  phone: string
+  user_id: string
+  username: string
+  role: 'user' | 'admin'
   status: 'normal' | 'banned'
   banned_reason: string | null
   created_at: number
@@ -83,8 +52,14 @@ export interface AdminUser {
   today_word_lookups: number
 }
 
+export interface AdminMe {
+  user_id: string
+  username: string
+  role: string
+}
+
 export interface UsageRow {
-  phone: string | null
+  user_id: string | null
   endpoint: string
   calls: number
   prompt_tokens: number
@@ -182,21 +157,23 @@ export interface ArticleDetail {
 // ---- 接口函数 ----
 
 export const api = {
-  login: (username: string, password: string) =>
-    http.post<unknown, { token: string }>('/login', { username, password }),
+  me: () => http.get<unknown, AdminMe>('/me'),
 
   listUsers: () => http.get<unknown, AdminUser[]>('/users'),
 
-  banUser: (phone: string, reason: string) =>
-    http.post<unknown, unknown>(`/users/${encodeURIComponent(phone)}/ban`, { reason }),
+  banUser: (userId: string, reason: string) =>
+    http.post<unknown, unknown>(`/users/${encodeURIComponent(userId)}/ban`, { reason }),
 
-  unbanUser: (phone: string) =>
-    http.post<unknown, unknown>(`/users/${encodeURIComponent(phone)}/unban`, {}),
+  unbanUser: (userId: string) =>
+    http.post<unknown, unknown>(`/users/${encodeURIComponent(userId)}/unban`, {}),
 
-  setQuota: (phone: string, wordDaily: number | null) =>
-    http.put<unknown, unknown>(`/users/${encodeURIComponent(phone)}/quota`, {
+  setQuota: (userId: string, wordDaily: number | null) =>
+    http.put<unknown, unknown>(`/users/${encodeURIComponent(userId)}/quota`, {
       word_daily: wordDaily,
     }),
+
+  setRole: (userId: string, role: 'user' | 'admin') =>
+    http.put<unknown, unknown>(`/users/${encodeURIComponent(userId)}/role`, { role }),
 
   usage: () => http.get<unknown, UsageRow[]>('/usage'),
 
@@ -248,7 +225,7 @@ export const api = {
   ): Promise<void> => {
     const res = await fetch(`/api/admin/slots/${id}/retry`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${getToken()}`, Accept: 'text/event-stream' },
+      headers: { Accept: 'text/event-stream' },
     })
     if (!res.ok) {
       let msg = `HTTP ${res.status}`

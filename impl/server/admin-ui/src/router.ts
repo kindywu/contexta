@@ -1,6 +1,4 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { getToken } from './api'
-import Login from './views/Login.vue'
 import Layout from './views/Layout.vue'
 import Users from './views/Users.vue'
 import Articles from './views/Articles.vue'
@@ -9,7 +7,6 @@ import Usage from './views/Usage.vue'
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL), // '/admin/'
   routes: [
-    { path: '/login', name: 'login', component: Login },
     {
       path: '/',
       component: Layout,
@@ -22,17 +19,6 @@ const router = createRouter({
     },
     { path: '/:pathMatch(.*)*', redirect: '/users' },
   ],
-})
-
-// 路由守卫：无 token → /login
-router.beforeEach((to) => {
-  if (to.path !== '/login' && !getToken()) {
-    return { path: '/login', query: { redirect: to.fullPath } }
-  }
-  if (to.path === '/login' && getToken()) {
-    return { path: '/' }
-  }
-  return true
 })
 
 export default router

@@ -60,10 +60,12 @@ const windowSchema = z
 
 const serverEnvSchema = z.object({
   PORT: z.coerce.number().int().positive().default(8080),
-  // 双密钥：App（手机端）与 Admin（Web 管理端）各自签发/验证，互不通用
-  JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
-  ADMIN_JWT_SECRET: z.string().min(32, "ADMIN_JWT_SECRET must be at least 32 characters"),
-  ADMIN_INIT_PASSWORD: z.string().optional().default(""),
+  // Veritix 身份（Contexta 不再签发/验证自己的 JWT）
+  VERITIX_SERVICE_ID: z.string().min(1).default("contexta"),
+  VERITIX_API_KEY: z.string().default(""),
+  VERITIX_API_KEY_PREVIOUS: z.string().default(""),
+  VERITIX_TIMESTAMP_SKEW_SECS: z.coerce.number().int().positive().default(300),
+  CONTEXTA_ADMIN_USER_IDS: z.string().default(""),
   WORD_QUOTA_DAILY: z.coerce.number().int().positive().default(200),
   CACHE_TTL_DAYS: z.coerce.number().int().positive().default(30),
   CACHE_MAX_ROWS: z.coerce.number().int().positive().default(5000),
@@ -116,11 +118,11 @@ const serverEnvSchema = z.object({
 
 export interface ServerConfig {
   port: number;
-  /** App（手机端）令牌密钥：JWT_SECRET。 */
-  appJwtSecret: string;
-  /** Admin（Web 管理端）令牌密钥：ADMIN_JWT_SECRET。 */
-  adminJwtSecret: string;
-  adminInitPassword?: string;
+  veritixServiceId: string;
+  veritixApiKey: string;
+  veritixApiKeyPrevious?: string;
+  veritixTimestampSkewSecs: number;
+  contextaAdminUserIds: string[];
   wordQuotaDaily: number;
   cacheTtlDays: number;
   cacheMaxRows: number;
@@ -152,9 +154,14 @@ export function loadServerConfig(
   const v = parsed.data;
   return {
     port: v.PORT,
-    appJwtSecret: v.JWT_SECRET,
-    adminJwtSecret: v.ADMIN_JWT_SECRET,
-    adminInitPassword: v.ADMIN_INIT_PASSWORD || undefined,
+    veritixServiceId: v.VERITIX_SERVICE_ID,
+    veritixApiKey: v.VERITIX_API_KEY,
+    veritixApiKeyPrevious: v.VERITIX_API_KEY_PREVIOUS || undefined,
+    veritixTimestampSkewSecs: v.VERITIX_TIMESTAMP_SKEW_SECS,
+    contextaAdminUserIds: v.CONTEXTA_ADMIN_USER_IDS
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0),
     wordQuotaDaily: v.WORD_QUOTA_DAILY,
     cacheTtlDays: v.CACHE_TTL_DAYS,
     cacheMaxRows: v.CACHE_MAX_ROWS,
