@@ -1,10 +1,11 @@
 services:
   contexta-server:
-    image: crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:latest-amd64
+    image: crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:latest-arm64
     container_name: contexta-server
     restart: unless-stopped
     ports:
-      - "443:8080" # 宿主 443（安全组放行）→ 容器 8080（应用监听端口不变）
+      # 仅绑 Mac mini 回环，由 Veritix Agent（contexta 服务）经反向隧道转发，不暴露公网
+      - "127.0.0.1:9443:8080"
     env_file:
       - ./.env
     environment:

@@ -37,7 +37,7 @@ ENV TZ=Asia/Shanghai
 RUN bunx playwright-core@1.63.0 install-deps chromium-headless-shell \
     && bunx playwright-core@1.63.0 install chromium-headless-shell \
     && mkdir -p /usr/local/bin/chrome-shell-dir \
-    && cp -r $(find /root/.cache/ms-playwright -type d -name chrome-headless-shell-linux64 | head -1)/. \
+    && cp -r $(find /root/.cache/ms-playwright -type d -name 'chrome-headless-shell-linux*' | head -1)/. \
         /usr/local/bin/chrome-shell-dir/
 
 # Bun.WebView 在 Linux 查找浏览器二进制的显式路径；不设则按固定路径探测（探测不到 Shell）

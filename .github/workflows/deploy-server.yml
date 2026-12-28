@@ -24,7 +24,6 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   build-push:
@@ -41,62 +40,63 @@ jobs:
         with:
           context: impl/server
           file: impl/server/Dockerfile
-          platforms: linux/amd64
+          platforms: linux/arm64
           push: true
           tags: |
-            crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:latest-amd64
-            crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:1.0-amd64
+            crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:latest-arm64
+            crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:1.0-arm64
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # ACR 个人版不接受 OCI attestation 的 empty manifest（vnd.oci.empty.v1+json → denied），必须关闭
           provenance: false
           sbom: false
 
+  # 部署到家中 Mac mini 上的自托管 runner（标签 contexta-home）。
+  # Mac mini 只需出站访问 GitHub，无需公网 SSH、固定 IP 或端口映射。
+  # 目录 .env（含 VERITIX_API_KEY / CONTEXTA_ADMIN_USER_IDS 等）与 data/certs 由首次迁移准备，
+  # 不随流水线下发，避免密钥入库。
   deploy:
     needs: build-push
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64, contexta-home]
+    env:
+      ACR_REGISTRY: crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com
+      DEPLOY_DIR: ${{ vars.CONTEXTA_DEPLOY_DIR || '/Users/kindywu/Library/Application Support/Veritix/contexta' }}
     steps:
       - uses: actions/checkout@v4
       - name: Sync compose + pull + restart + health check
         env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          ADMIN_JWT_SECRET: ${{ secrets.ADMIN_JWT_SECRET }}
-          ADMIN_INIT_PASSWORD: ${{ secrets.ADMIN_INIT_PASSWORD }}
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
         run: |
           set -euo pipefail
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
-          cat > ~/.ssh/known_hosts <<'EOF'
-          47.112.20.32 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBBdyCiH+SrlGzzm2Y05vMZrrKyaKc0UBWfe0x/ei1V4fMYj0l3FJVP+upDfdAOdDHNub7sYXJxFMB1F7cA7Pj8A=
-          47.112.20.32 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCyGze4MTe+eqKoyQNVzly32lPaVS1eioFBFPgfi+TRjZnFKE9NBOv1UcvAqR7YxhuHbqnZ2Pw4nemcmUuSfLgYJXp1u3Ww5gCpTnZ+4sGbyVUHNFQ6vdYkLnmGTyWMrrh7zKw2hl1VG+JPKjhbKVFsk/9K1knwCHx3Ol0B5Eaf6VV9q2jVtZB4PjtDMYDOSHbFV3Nmxlj1cIDtvLHZqT8HTLUmbgVpuebpfW05qqnVIbS38Jlf1k27Wvp1vvb9y/QPFHmES/90Up1PggtOGrbYnXGaDxy5cPaZSjBocNo2Ou4q06GovKkdg4iFdJlPIRaAdEKwuMansEtp8VbcqyCZ32FQ3TscS/XRAli+7vWO6KbSEzzbxPWo20Dq9/9+HDPdYeebgWFmM50l+OIdXb7aq8iQ+6Z3VVelajzQNELGXUt5L9iBnQ2s41Ts92CbbNDdfD2Sl4wjZi/QpYtID1C4IE5q1WcIHHHDqLIMFOgibYNhuhs8whKUKp4tndbP9SM=
-          47.112.20.32 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIxYlvQaxe6RCyzCJF6KsNXupULapPzAjwdi47Nqw39t
-          EOF
-          # 1) 同步 compose 文件
-          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes impl/server/docker-compose.yml \
-            root@47.112.20.32:/opt/contexta/server/docker-compose.yml
-          # 2) 拉取最新镜像并滚动重启；密钥从 Secret 注入（覆盖 .env），为空的项回退 .env（本地直跑方式）
-          UP_CMD="docker compose up -d"
-          [ -n "$LLM_API_KEY" ] && UP_CMD="LLM_API_KEY='$LLM_API_KEY' $UP_CMD"
-          [ -n "$JWT_SECRET" ] && UP_CMD="JWT_SECRET='$JWT_SECRET' $UP_CMD"
-          [ -n "$ADMIN_JWT_SECRET" ] && UP_CMD="ADMIN_JWT_SECRET='$ADMIN_JWT_SECRET' $UP_CMD"
-          [ -n "$ADMIN_INIT_PASSWORD" ] && UP_CMD="ADMIN_INIT_PASSWORD='$ADMIN_INIT_PASSWORD' $UP_CMD"
-          [ -n "$FEISHU_WEBHOOK_URL" ] && UP_CMD="FEISHU_WEBHOOK_URL='$FEISHU_WEBHOOK_URL' $UP_CMD"
-          [ -n "$FEISHU_WEBHOOK_SECRET" ] && UP_CMD="FEISHU_WEBHOOK_SECRET='$FEISHU_WEBHOOK_SECRET' $UP_CMD"
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@47.112.20.32 \
-            "cd /opt/contexta/server && docker compose pull && $UP_CMD"
-          # 3) 健康检查：30 次 × 2s 重试（宿主 443 → 容器 8080）。
-          #    先 HTTPS（-k：自签名 IP 证书浏览器/curl 不认锚点）后 HTTP——
-          #    TLS_CERT_PATH 未配置的部署（证书尚未落盘）仍走 HTTP，不误报红。
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@47.112.20.32 \
-            'set -e; for i in $(seq 1 30); do
-               if curl -kfsS https://127.0.0.1:443/api/health >/dev/null 2>&1 \
-                  || curl -fsS http://127.0.0.1:443/api/health >/dev/null 2>&1; then
-                 echo "[deploy] health check OK"; exit 0
-               fi
-               sleep 2
-             done
-             echo "[deploy] health check FAILED"; exit 1'
+          if [ ! -f "$DEPLOY_DIR/.env" ]; then
+            echo "[deploy] missing $DEPLOY_DIR/.env (VERITIX_API_KEY / CONTEXTA_ADMIN_USER_IDS / TLS paths); migrate it from ECS first" >&2
+            exit 1
+          fi
+          mkdir -p "$DEPLOY_DIR/data" "$DEPLOY_DIR/logs" "$DEPLOY_DIR/output" "$DEPLOY_DIR/certs"
+          cp impl/server/docker-compose.yml "$DEPLOY_DIR/docker-compose.yml"
+          # 重启后 OrbStack 可能尚未启动
+          if command -v orb >/dev/null 2>&1; then orb start || true; fi
+          # 私有 ACR 登录：按 Secret 刷新，compose pull 才能取到 arm64 镜像
+          printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+          # 空白 Secret 不覆盖 .env；非空则从 GHA Secret 注入（覆盖 .env）
+          for k in LLM_API_KEY FEISHU_WEBHOOK_URL FEISHU_WEBHOOK_SECRET; do
+            [ -n "${!k:-}" ] || unset "$k"
+          done
+          cd "$DEPLOY_DIR"
+          docker compose pull
+          docker compose up -d
+          # 健康检查：30 次 × 2s 重试（宿主 127.0.0.1:9443 → 容器 8080）。
+          # 先 HTTPS（-k：自签名 IP 证书 curl 不认锚点）后 HTTP——
+          # TLS_CERT_PATH 未配置的部署仍走 HTTP，不误报红。
+          for i in $(seq 1 30); do
+            if curl -kfsS https://127.0.0.1:9443/api/health >/dev/null 2>&1 \
+               || curl -fsS http://127.0.0.1:9443/api/health >/dev/null 2>&1; then
+              echo "[deploy] health check OK"; exit 0
+            fi
+            sleep 2
+          done
+          echo "[deploy] health check FAILED"; exit 1
