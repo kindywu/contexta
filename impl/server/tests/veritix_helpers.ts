@@ -2,6 +2,7 @@
 import { createHmac } from "node:crypto";
 
 export const TEST_KEY = "0123456789abcdef0123456789abcdef";
+export const TEST_JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789";
 export const TEST_SERVICE = "contexta";
 
 export interface SignOptions {
@@ -50,6 +51,7 @@ export function testConfigEnv(extra: Record<string, string | undefined> = {}) {
   return {
     LLM_API_KEY: "k",
     TIMEZONE: "Asia/Shanghai",
+    JWT_SECRET: TEST_JWT_SECRET,
     VERITIX_SERVICE_ID: TEST_SERVICE,
     VERITIX_API_KEY: TEST_KEY,
     ...extra,

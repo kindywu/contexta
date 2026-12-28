@@ -36,16 +36,16 @@ describe("llmService.wordLookup", () => {
   test("配额超限 → QUOTA_EXCEEDED（全局默认）", async () => {
     const db = freshDb();
     const start = Date.now();
-    db.run("INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, 'word_lookup', 1, 1, 1, ?)", ["13900000000", start]);
-    db.run("INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at) VALUES ('13900000000', 'u', 'user', 'normal', ?, ?)", [start, start]);
+    db.run("INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, 'word_lookup', 1, 1, 1, ?)", ["13900000000", start]);
+    db.run("INSERT INTO users (phone, created_at, updated_at) VALUES ('13900000000', ?, ?)", [start, start]);
     await expect(llmService.wordLookup(db, { ...cfg, wordQuotaDaily: 1 }, goodChat, "13900000000", "dog"))
       .rejects.toMatchObject({ errorCode: "QUOTA_EXCEEDED" });
   });
   test("用户配额覆盖生效", async () => {
     const db = freshDb();
     const start = Date.now();
-    db.run("INSERT INTO contexta_user (user_id, username, role, status, quota_word_daily, created_at, updated_at) VALUES ('13700000000', 'u', 'user', 'normal', 5, ?, ?)", [start, start]);
-    db.run("INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('13700000000', 'word_lookup', 1, 1, 1, ?)", [start]);
+    db.run("INSERT INTO users (phone, quota_word_daily, created_at, updated_at) VALUES ('13700000000', 5, ?, ?)", [start, start]);
+    db.run("INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('13700000000', 'word_lookup', 1, 1, 1, ?)", [start]);
     await llmService.wordLookup(db, { ...cfg, wordQuotaDaily: 1 }, goodChat, "13700000000", "cat");
     // 覆盖 5 ≥ 2 不超
   });

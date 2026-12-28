@@ -60,7 +60,9 @@ const windowSchema = z
 
 const serverEnvSchema = z.object({
   PORT: z.coerce.number().int().positive().default(8080),
-  // Veritix 身份（Contexta 不再签发/验证自己的 JWT）
+  // 手机端用户认证（Contexta 自己的手机号验证码登录 + HS256 Bearer JWT）
+  JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
+  // Veritix 身份（内部员工管理网页端，由 Gateway 注入签名头）
   VERITIX_SERVICE_ID: z.string().min(1).default("contexta"),
   VERITIX_API_KEY: z.string().default(""),
   VERITIX_API_KEY_PREVIOUS: z.string().default(""),
@@ -118,6 +120,8 @@ const serverEnvSchema = z.object({
 
 export interface ServerConfig {
   port: number;
+  /** App（手机端）令牌密钥：JWT_SECRET。 */
+  appJwtSecret: string;
   veritixServiceId: string;
   veritixApiKey: string;
   veritixApiKeyPrevious?: string;
@@ -154,6 +158,7 @@ export function loadServerConfig(
   const v = parsed.data;
   return {
     port: v.PORT,
+    appJwtSecret: v.JWT_SECRET,
     veritixServiceId: v.VERITIX_SERVICE_ID,
     veritixApiKey: v.VERITIX_API_KEY,
     veritixApiKeyPrevious: v.VERITIX_API_KEY_PREVIOUS || undefined,

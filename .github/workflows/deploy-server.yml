@@ -66,6 +66,7 @@ jobs:
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
         run: |
@@ -81,7 +82,7 @@ jobs:
           # 私有 ACR 登录：按 Secret 刷新，compose pull 才能取到 arm64 镜像
           printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
           # 空白 Secret 不覆盖 .env；非空则从 GHA Secret 注入（覆盖 .env）
-          for k in LLM_API_KEY FEISHU_WEBHOOK_URL FEISHU_WEBHOOK_SECRET; do
+          for k in LLM_API_KEY JWT_SECRET FEISHU_WEBHOOK_URL FEISHU_WEBHOOK_SECRET; do
             [ -n "${!k:-}" ] || unset "$k"
           done
           cd "$DEPLOY_DIR"

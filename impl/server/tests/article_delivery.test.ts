@@ -16,19 +16,19 @@ describe("article_delivery 表", () => {
     ensureSchema(db);
     ensureServerSchema(db);
     const cols = db
-      .query("SELECT name FROM pragma_table_info('article_delivery')")
+      .query("SELECT name FROM pragma_table_info('article_delivery_legacy')")
       .all() as { name: string }[];
     expect(cols.map((c) => c.name).sort()).toEqual([
-      "article_id", "created_at", "delivery_date",
-      "difficulty", "id", "user_id",
+      "article_id", "created_at", "delivery_date", "device_id",
+      "difficulty", "id", "phone",
     ]);
     // 幂等：重复执行不报错
     ensureServerSchema(db);
     const idx = db
-      .query("SELECT name FROM pragma_index_list('article_delivery')")
+      .query("SELECT name FROM pragma_index_list('article_delivery_legacy')")
       .all() as { name: string }[];
     expect(idx.map((i) => i.name)).toContain(
-      "sqlite_autoindex_article_delivery_1",
+      "sqlite_autoindex_article_delivery_legacy_1",
     );
   });
 });
@@ -81,7 +81,7 @@ function seedCorpus(db: Database): void {
 
 const now20260903 = new Date("2026-09-03T09:00:00+08:00").getTime();
 const deliver = (db: Database, o: Partial<DeliveryArgs> & { difficulty: Difficulty; count: number }) =>
-  deliverArticles(db, { userId: "u1", nowMs: now20260903, timeZone: "Asia/Shanghai", ...o });
+  deliverArticles(db, { phone: "13800000000", deviceId: "dev1", nowMs: now20260903, timeZone: "Asia/Shanghai", ...o });
 
 describe("deliverArticles", () => {
   test("首次投放：最新 N 篇（id DESC）+ 交付内序号 + 账本记录", () => {
@@ -95,7 +95,7 @@ describe("deliverArticles", () => {
       target_date: "2026-09-02", difficulty: "LOW",
       content_category: "scene_description", status: "SUCCESS", regenerate_count: 0,
     });
-    const rows = db.query("SELECT article_id, delivery_date FROM article_delivery").all();
+    const rows = db.query("SELECT article_id, delivery_date FROM article_delivery_legacy").all();
     expect(rows).toHaveLength(3);
   });
 
@@ -150,8 +150,8 @@ describe("deliverArticles", () => {
       VALUES (?, (SELECT id FROM batch_slots WHERE article_id = ?), 'approved', 'admin')`).run(id9, id9);
     const again = deliver(db, { difficulty: "LOW", count: 2 });
     expect(again.articles.map((a) => a.id)).toEqual([7, 6]); // 冻结，不返回 9
-    // 同账号同日再读 → 同一批原文章（"10:00 读到 9 点的文章"）
-    const b = deliver(db, { difficulty: "LOW", count: 2 });
+    // 同账号换设备（dev2）同日再读 → 同一批原文章（"10:00 读到 9 点的文章"）
+    const b = deliver(db, { difficulty: "LOW", count: 2, deviceId: "dev2" });
     expect(b.articles.map((a) => a.id)).toEqual([7, 6]);
   });
 
@@ -193,11 +193,11 @@ describe("deliverArticles", () => {
     expect(r.articles.map((a) => a.id)).toEqual([7, 6, 3, 2, 1]);
   });
 
-  test("count 截断：contexta_user.quota_article_daily 优先", () => {
+  test("count 截断：users.quota_article_daily 优先", () => {
     const db = new Database(":memory:");
     seedCorpus(db);
-    db.query(`INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at, quota_article_daily)
-      VALUES ('u1', 'u1', 'user', 'normal', 1, 1, 2)`).run();
+    db.query(`INSERT INTO users (phone, status, created_at, updated_at, quota_article_daily)
+      VALUES ('13800000000', 'normal', 1, 1, 2)`).run();
     const r = deliver(db, { difficulty: "LOW", count: 5 });
     expect(r.articles).toHaveLength(2);
     expect(r.articles.map((a) => a.id)).toEqual([7, 6]);
@@ -208,7 +208,7 @@ describe("deliverArticles", () => {
     seedCorpus(db);
     const r = deliver(db, { difficulty: "HIGH", count: 3 });
     expect(r.articles).toEqual([]);
-    expect(db.query("SELECT COUNT(*) AS n FROM article_delivery").get()).toEqual({ n: 0 });
+    expect(db.query("SELECT COUNT(*) AS n FROM article_delivery_legacy").get()).toEqual({ n: 0 });
     // 同日稍后有文章 → 可以正常投放（不因空交付被冻结）
     const idH = insertArticleWithParagraphs(
       db, 2,

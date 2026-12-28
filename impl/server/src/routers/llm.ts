@@ -25,13 +25,13 @@ export function llmRouter(db: Database, cfg: ServerConfig, chat?: ChatFn): Hono<
   app.use("/api/llm/word-lookup", requireAppAuth(db, cfg));
 
   app.post("/api/llm/word-lookup", async (c) => {
-    const identity = c.get("identity")!;
+    const user = c.get("appUser")!;
     const body = await c.req.json<{ word?: string }>();
     const result = await llmService.wordLookup(
       db,
       cfg,
       chat ?? defaultChat(cfg),
-      identity.userId,
+      user.phone,
       body.word ?? "",
       cfg.timeZone,
     );

@@ -5,7 +5,6 @@ import { describe, expect, test } from "bun:test";
 import { ensureSchema, insertArticleWithParagraphs } from "../src/engine/db";
 import { ensureServerSchema } from "../src/db";
 import { loadServerConfig } from "../src/config";
-import { signedHeaders, testConfigEnv } from "./veritix_helpers";
 import { articlesRouter } from "../src/routers/articles";
 import { healthRouter } from "../src/routers/health";
 import { authRouter } from "../src/routers/auth";
@@ -28,30 +27,37 @@ function seedOne(db: Database): number {
 }
 
 describe("articles router (delivery)", () => {
-  const cfg = loadServerConfig(testConfigEnv());
+  const cfg = loadServerConfig({ JWT_SECRET: "s".repeat(32), ADMIN_JWT_SECRET: "a".repeat(32), LLM_API_KEY: "k", TIMEZONE: "Asia/Shanghai" });
   function buildApp(db: Database) {
     const app = articlesRouter(db, cfg);
     app.route("/", healthRouter());
     app.route("/", authRouter(db, cfg));
     return app;
   }
-  function authHeaders(): Record<string, string> {
-    return signedHeaders({ userId: "u1", username: "alice" });
+  async function loginToken(app: ReturnType<typeof buildApp>): Promise<string> {
+    const res = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone: "13800000000", device_id: "dev1" }),
+    });
+    return (await res.json()).data.token;
   }
 
-  test("无签名头 → 401 IDENTITY_REQUIRED", async () => {
+  test("无 token → 401 TOKEN_EXPIRED", async () => {
     const app = buildApp(new Database(":memory:"));
     const res = await app.request("/api/articles/delivery?difficulty=LOW&count=3");
     expect(res.status).toBe(401);
-    expect((await res.json()).error_code).toBe("IDENTITY_REQUIRED");
+    expect((await res.json()).error_code).toBe("TOKEN_EXPIRED");
   });
 
   test("difficulty 非法 / count 缺失或 <1 → 400 BAD_PARAM", async () => {
     const db = new Database(":memory:");
     seedOne(db);
     const app = buildApp(db);
+    const tok = await loginToken(app);
+    const h = { authorization: `Bearer ${tok}` };
     for (const q of ["difficulty=XXX&count=3", "count=3", "difficulty=LOW", "difficulty=LOW&count=0", "difficulty=LOW&count=abc"]) {
-      const res = await app.request(`/api/articles/delivery?${q}`, { headers: authHeaders() });
+      const res = await app.request(`/api/articles/delivery?${q}`, { headers: h });
       expect(res.status, `query=${q}`).toBe(400);
       expect((await res.json()).error_code, `query=${q}`).toBe("BAD_PARAM");
     }
@@ -61,8 +67,9 @@ describe("articles router (delivery)", () => {
     const db = new Database(":memory:");
     seedOne(db);
     const app = buildApp(db);
+    const tok = await loginToken(app);
     const res = await app.request("/api/articles/delivery?difficulty=LOW&count=3", {
-      headers: authHeaders(),
+      headers: { authorization: `Bearer ${tok}` },
     });
     expect(res.status).toBe(200);
     const raw = await res.text();
@@ -85,7 +92,8 @@ describe("articles router (delivery)", () => {
     const db = new Database(":memory:");
     seedOne(db);
     const app = buildApp(db);
-    const h = authHeaders();
+    const tok = await loginToken(app);
+    const h = { authorization: `Bearer ${tok}` };
     for (const p of ["/api/articles/today", "/api/articles?date=2026-09-02"]) {
       const res = await app.request(p, { headers: h });
       expect(res.status, `path=${p}`).toBe(404);

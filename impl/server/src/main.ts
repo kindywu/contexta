@@ -16,7 +16,7 @@ import { ensureContextaAdmins, ensureServerSchema } from "./db";
 import { assertSystemTimezone, loadConfig, type AppConfig } from "./engine/config";
 import { ensureSchema } from "./engine/db";
 import { cleanupOldLogs, initLog } from "./engine/graph/log";
-import { ApiError, attachErrorHandler, badRequest, errorBody, internal } from "./response";
+import { ApiError, attachErrorHandler, badRequest, errorBody, forbidden, internal } from "./response";
 import { requestLogger } from "./middleware/request_logger";
 import type { ApiEnv } from "./middleware/require_auth";
 import { adminRouter } from "./routers/admin";
@@ -42,11 +42,20 @@ export function defaultAdminDistDir(): string {
 }
 
 /**
- * 挂载 admin 静态托管：
+ * 挂载 admin 静态托管（仅内部员工）：
+ * - 必须带 Gateway 注入的 X-Veritix-Version: 1，公网 443 直连拿不到页面；
  * - dist/index.html 存在 → serveStatic（/admin/* → root + 剥离 /admin 前缀）+ SPA 回退 index.html；
  * - 不存在 → /admin 与 /admin/* 均为 200 占位文案（待 Task 12 构建后即真页面）。
  */
 function mountAdmin<E extends Env>(app: Hono<E>, distDir: string): void {
+  app.use("/admin", async (c, next) => {
+    if (c.req.header("x-veritix-version") !== "1") throw forbidden("Veritix client required");
+    await next();
+  });
+  app.use("/admin/*", async (c, next) => {
+    if (c.req.header("x-veritix-version") !== "1") throw forbidden("Veritix client required");
+    await next();
+  });
   const indexHtmlPath = join(distDir, "index.html");
   if (existsSync(indexHtmlPath)) {
     const indexHtml = readFileSync(indexHtmlPath, "utf8");

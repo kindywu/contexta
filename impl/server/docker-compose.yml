@@ -11,6 +11,8 @@ services:
     environment:
       # 密钥注入：GHA deploy 从 Secret 传入（覆盖 .env）；本地直跑时 .env 兜底
       - LLM_API_KEY=${LLM_API_KEY:-}
+      # 手机端用户 JWT 签名密钥（≥32 字符；GHA Secret 覆盖 .env）
+      - JWT_SECRET=${JWT_SECRET:-}
       - VERITIX_SERVICE_ID=${VERITIX_SERVICE_ID:-contexta}
       - VERITIX_API_KEY=${VERITIX_API_KEY:-}
       - VERITIX_API_KEY_PREVIOUS=${VERITIX_API_KEY_PREVIOUS:-}

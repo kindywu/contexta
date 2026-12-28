@@ -19,7 +19,7 @@ export async function wordLookup(
   db: Database,
   cfg: ServerConfig,
   chat: ChatFn,
-  userId: string,
+  phone: string,
   word: string,
   timeZone: string = cfg.timeZone,
 ): Promise<WordLookup> {
@@ -50,12 +50,12 @@ export async function wordLookup(
     }
   }
   // 配额
-  const quota = userQuota(db, cfg, userId);
+  const quota = userQuota(db, cfg, phone);
   const start = todayStartMillis(timeZone);
   const used = (
     db
-      .query("SELECT COUNT(*) as c FROM usage_log WHERE user_id = ? AND endpoint = 'word_lookup' AND created_at >= ?")
-      .get(userId, start) as { c: number }
+      .query("SELECT COUNT(*) as c FROM usage_log WHERE phone = ? AND endpoint = 'word_lookup' AND created_at >= ?")
+      .get(phone, start) as { c: number }
   ).c;
   if (used >= quota) {
     throw quotaExceeded("daily word lookup quota exceeded");
@@ -70,7 +70,7 @@ export async function wordLookup(
   // 解析失败也计配额，堵住"易触发解析失败的词无限烧钱"的绕过口。
   // 记账失败仅降级告警（磁盘满/写繁忙时不得把成功查词变 500）。
   try {
-    recordUsage(db, userId, "word_lookup", resp.promptTokens, resp.completionTokens, latency);
+    recordUsage(db, phone, "word_lookup", resp.promptTokens, resp.completionTokens, latency);
   } catch (e) {
     serverWarn(`record_usage failed for word_lookup ${JSON.stringify(key)}:`, e);
   }
@@ -88,11 +88,11 @@ export async function wordLookup(
   return parsed;
 }
 
-/** contexta_user.quota_word_daily 可空（SQL NULL）：回退全局默认配额。 */
-function userQuota(db: Database, cfg: ServerConfig, userId: string): number {
+/** users.quota_word_daily 可空（SQL NULL）：回退全局默认配额。 */
+function userQuota(db: Database, cfg: ServerConfig, phone: string): number {
   const row = db
-    .query("SELECT quota_word_daily FROM contexta_user WHERE user_id = ?")
-    .get(userId) as { quota_word_daily: number | null } | undefined;
+    .query("SELECT quota_word_daily FROM users WHERE phone = ?")
+    .get(phone) as { quota_word_daily: number | null } | undefined;
   return row?.quota_word_daily ?? cfg.wordQuotaDaily;
 }
 
@@ -105,15 +105,15 @@ function isValidWordLookup(v: unknown): v is WordLookup {
 
 function recordUsage(
   db: Database,
-  userId: string,
+  phone: string,
   endpoint: string,
   promptTokens: number,
   completionTokens: number,
   latencyMs: number,
 ): void {
   db.query(
-    "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(userId, endpoint, promptTokens, completionTokens, latencyMs, Date.now());
+    "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(phone, endpoint, promptTokens, completionTokens, latencyMs, Date.now());
 }
 
 /** 写缓存（容量上限：超则删最旧一条，INSERT OR REPLACE 覆盖同 key）。 */

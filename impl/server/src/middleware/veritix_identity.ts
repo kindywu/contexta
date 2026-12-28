@@ -7,6 +7,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Context, MiddlewareHandler } from "hono";
 import type { Database } from "bun:sqlite";
 import type { ServerConfig } from "../config";
+import type { AuthUser } from "../auth";
 import { loadOrCreateContextaUser } from "../db";
 import { banned, forbidden, unauthorized } from "../response";
 
@@ -17,6 +18,9 @@ export interface Identity {
 }
 
 export interface ApiVariables {
+  /** 手机端（安装用户）认证后的身份，由 requireAppAuth 写入。 */
+  appUser?: AuthUser;
+  /** 员工（Veritix 签名头）认证后的身份，由 veritixIdentity 写入。 */
   identity?: Identity;
   adminUser?: { userId: string; username: string };
 }

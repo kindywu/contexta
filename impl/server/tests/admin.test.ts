@@ -178,25 +178,25 @@ describe("admin users & usage", () => {
   test("用户列表：按 created_at 升序，today_word_lookups 只计今日 word_lookup", async () => {
     const { db, app } = await buildApp();
     const start = todayStartMillis(cfg.timeZone);
-    db.query("INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at) VALUES ('u1', 'u1', 'user', 'normal', 1000, 1000)").run();
+    db.query("INSERT INTO users (phone, status, created_at, updated_at) VALUES ('u1', 'normal', 1000, 1000)").run();
     db.query(
-      "INSERT INTO contexta_user (user_id, username, role, status, banned_reason, created_at, updated_at) VALUES ('u2', 'u2', 'user', 'banned', 'spam', 2000, 2000)",
+      "INSERT INTO users (phone, status, banned_reason, created_at, updated_at) VALUES ('u2', 'banned', 'spam', 2000, 2000)",
     ).run();
     // u1 今日 2 次 word_lookup + 昨日 1 次（不计）+ 今日非查词端点（不计入查词数）
     db.query(
-      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 10, 1, 5, ?)",
+      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 10, 1, 5, ?)",
     ).run(start + 100);
     db.query(
-      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 20, 2, 5, ?)",
+      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 20, 2, 5, ?)",
     ).run(start + 200);
     db.query(
-      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 99, 99, 5, ?)",
+      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'word_lookup', 99, 99, 5, ?)",
     ).run(start - 1);
     db.query(
-      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'other', 30, 3, 5, ?)",
+      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u1', 'other', 30, 3, 5, ?)",
     ).run(start + 300);
     db.query(
-      "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u2', 'word_lookup', 40, 4, 5, ?)",
+      "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES ('u2', 'word_lookup', 40, 4, 5, ?)",
     ).run(start + 400);
 
     const tok = await adminToken(app);
@@ -204,15 +204,14 @@ describe("admin users & usage", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.code).toBe(0);
-    expect(body.data).toHaveLength(3); // 额外一行是 bootstrap 的 admin
+    expect(body.data).toHaveLength(2); // 手机端用户列表不含员工档案
     expect(body.data[0]).toEqual({ user_id: "u1", username: "u1", role: "user", status: "normal", banned_reason: null, created_at: 1000, quota_word_daily: null, today_word_lookups: 2 });
     expect(body.data[1]).toEqual({ user_id: "u2", username: "u2", role: "user", status: "banned", banned_reason: "spam", created_at: 2000, quota_word_daily: null, today_word_lookups: 1 });
-    expect(body.data[2]).toMatchObject({ user_id: "u-admin", role: "admin" });
   });
 
   test("ban/unban/quota：状态与配额落库、updated_at 刷新", async () => {
     const { db, app } = await buildApp();
-    db.query("INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at) VALUES ('u1', 'u1', 'user', 'normal', 1000, 1000)").run();
+    db.query("INSERT INTO users (phone, status, created_at, updated_at) VALUES ('u1', 'normal', 1000, 1000)").run();
     const tok = await adminToken(app);
 
     // ban 带 reason
@@ -221,7 +220,7 @@ describe("admin users & usage", () => {
       body: JSON.stringify({ reason: "刷接口" }),
     });
     expect(ban.status).toBe(200);
-    let row = db.query("SELECT status, banned_reason, updated_at FROM contexta_user WHERE user_id = 'u1'").get() as {
+    let row = db.query("SELECT status, banned_reason, updated_at FROM users WHERE phone = 'u1'").get() as {
       status: string; banned_reason: string | null; updated_at: number;
     };
     expect(row.status).toBe("banned");
@@ -232,13 +231,13 @@ describe("admin users & usage", () => {
     await app.request("/api/admin/users/u1/ban", {
       method: "POST", headers: authHeader(tok),
     });
-    const afterBanNoReason = db.query("SELECT banned_reason FROM contexta_user WHERE user_id = 'u1'").get() as { banned_reason: string | null };
+    const afterBanNoReason = db.query("SELECT banned_reason FROM users WHERE phone = 'u1'").get() as { banned_reason: string | null };
     expect(afterBanNoReason.banned_reason).toBeNull();
 
     // unban → normal + reason NULL
     const unban = await app.request("/api/admin/users/u1/unban", { method: "POST", headers: authHeader(tok) });
     expect(unban.status).toBe(200);
-    const afterUnban = db.query("SELECT status, banned_reason FROM contexta_user WHERE user_id = 'u1'").get() as {
+    const afterUnban = db.query("SELECT status, banned_reason FROM users WHERE phone = 'u1'").get() as {
       status: string; banned_reason: string | null;
     };
     expect(afterUnban.status).toBe("normal");
@@ -250,19 +249,19 @@ describe("admin users & usage", () => {
       body: JSON.stringify({ word_daily: 500 }),
     });
     expect(set.status).toBe(200);
-    expect((db.query("SELECT quota_word_daily FROM contexta_user WHERE user_id = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBe(500);
+    expect((db.query("SELECT quota_word_daily FROM users WHERE phone = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBe(500);
     // null = 清覆盖
     const clear = await app.request("/api/admin/users/u1/quota", {
       method: "PUT", headers: { ...authHeader(tok), "content-type": "application/json" },
       body: JSON.stringify({ word_daily: null }),
     });
     expect(clear.status).toBe(200);
-    expect((db.query("SELECT quota_word_daily FROM contexta_user WHERE user_id = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBeNull();
+    expect((db.query("SELECT quota_word_daily FROM users WHERE phone = 'u1'").get() as { quota_word_daily: number | null }).quota_word_daily).toBeNull();
   });
 
   test("quota 校验：word_daily 非正整数/非 number/缺失 → 400 BAD_PARAM 且不落库", async () => {
     const { db, app } = await buildApp();
-    db.query("INSERT INTO contexta_user (user_id, username, role, status, created_at, updated_at) VALUES ('u1', 'u1', 'user', 'normal', 1000, 1000)").run();
+    db.query("INSERT INTO users (phone, status, created_at, updated_at) VALUES ('u1', 'normal', 1000, 1000)").run();
     const tok = await adminToken(app);
     const put = (body: unknown) =>
       app.request("/api/admin/users/u1/quota", {
@@ -288,7 +287,7 @@ describe("admin users & usage", () => {
       expect((await res.json()).error_code).toBe("BAD_PARAM");
     }
     // 非法值零写入：quota 仍 NULL（防 TEXT 污染）
-    const row = db.query("SELECT quota_word_daily FROM contexta_user WHERE user_id = 'u1'").get() as {
+    const row = db.query("SELECT quota_word_daily FROM users WHERE phone = 'u1'").get() as {
       quota_word_daily: unknown;
     };
     expect(row.quota_word_daily).toBeNull();
@@ -302,7 +301,7 @@ describe("admin users & usage", () => {
     const start = todayStartMillis(cfg.timeZone);
     const ins = (phone: string | null, endpoint: string, p: number, c: number, at: number) =>
       db.query(
-        "INSERT INTO usage_log (user_id, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+        "INSERT INTO usage_log (phone, endpoint, prompt_tokens, completion_tokens, latency_ms, created_at) VALUES (?, ?, ?, ?, 0, ?)",
       ).run(phone, endpoint, p, c, at);
     ins("u1", "word_lookup", 10, 1, start + 100);
     ins("u1", "word_lookup", 20, 2, start + 200);

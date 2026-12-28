@@ -1,17 +1,52 @@
 import type { Database } from "bun:sqlite";
 
 /**
- * 服务端表（Veritix 硬切版）。
+ * 服务端表（双认证版：手机端用户 + Veritix 内部员工）。
  *
- * Contexta 不再保存密码、JWT 会话或设备会话；身份来自 Veritix 转发的签名头。
- * `contexta_user` 只保留业务属性：角色、封禁、配额、用户名快照。
- * `usage_log` / `article_delivery` 的用户键从 phone 改为 Veritix user_id。
+ * - 手机端（安装用户）：`users`(phone) + `device_sessions` + `device_evictions`，
+ *   投放账本 `article_delivery_legacy`(phone, device_id)，查词用量 `usage_log.phone`。
+ * - 管理网页端（内部员工）：`contexta_user`(Veritix user_id) + `role_audit`，
+ *   身份来自 Gateway 注入的 `X-Veritix-*` 签名头，无二次登录。
  *
- * 迁移策略（已确认）：清空用户态，不保留 legacy，不做 phone → user_id 映射；
- * 文章/段落/槽位/审核等引擎表保留。检测到旧 `users` 表时，直接删除旧用户态表，
- * 再按新结构重建。迁移前必须备份 contexta.db。
+ * ⚠️ 本函数只做 additive 建表/补列，绝不 DROP 任何用户态表——
+ * 历史手机号用户与投放记录已在 Mac mini 库恢复，重启不得清空。
  */
 const SERVER_DDL: string[] = [
+  // ---- 手机端认证与设备会话 ----
+  `CREATE TABLE IF NOT EXISTS users (
+    phone TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'normal',
+    banned_reason TEXT,
+    quota_word_daily INTEGER,
+    quota_article_daily INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS device_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    last_active_at INTEGER NOT NULL,
+    device_name TEXT,
+    UNIQUE(phone, device_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_device_sessions_phone ON device_sessions(phone)`,
+  `CREATE TABLE IF NOT EXISTS device_evictions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    device_name TEXT,
+    reason TEXT NOT NULL CHECK (reason IN ('evicted','relogin')),
+    ended_at INTEGER NOT NULL,
+    by_device_id TEXT NOT NULL,
+    by_device_name TEXT,
+    by_issued_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_device_evictions_lookup
+    ON device_evictions(phone, device_id, ended_at)`,
+  // ---- 内部员工（Veritix 身份映射）----
   `CREATE TABLE IF NOT EXISTS contexta_user (
     user_id TEXT PRIMARY KEY,
     username TEXT NOT NULL,
@@ -33,9 +68,11 @@ const SERVER_DDL: string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_role_audit_target ON role_audit(target_user_id, ts DESC)`,
+  // ---- 用量与缓存（phone = 手机端，user_id = 员工端，两口径共存）----
   `CREATE TABLE IF NOT EXISTS usage_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id TEXT,
+    phone TEXT,
     endpoint TEXT NOT NULL,
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
@@ -43,6 +80,7 @@ const SERVER_DDL: string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_usage_user_created ON usage_log(user_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_usage_phone_created ON usage_log(phone, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_log(created_at)`,
   `CREATE TABLE IF NOT EXISTS word_lookup_cache (
     word TEXT PRIMARY KEY,
@@ -62,6 +100,20 @@ const SERVER_DDL: string[] = [
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
   `CREATE INDEX IF NOT EXISTS idx_article_review_slot ON article_review(slot_id)`,
+  // 手机端投放账本：沿用已恢复数据的表名，phone×article_id 永不重复投同一篇
+  `CREATE TABLE IF NOT EXISTS article_delivery_legacy (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    article_id INTEGER NOT NULL REFERENCES articles(id),
+    delivery_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(phone, article_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_article_delivery_client_date
+    ON article_delivery_legacy(phone, difficulty, delivery_date)`,
+  // 员工侧投放账本（保留历史列，不删除）
   `CREATE TABLE IF NOT EXISTS article_delivery (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id TEXT NOT NULL,
@@ -75,25 +127,18 @@ const SERVER_DDL: string[] = [
     ON article_delivery(user_id, difficulty, delivery_date)`,
 ];
 
-/**
- * 幂等建服务端表。检测到旧 `users` 表时执行一次性“清空用户态”迁移：
- * 删除旧用户表、设备会话、旧 usage_log / article_delivery，再按新结构重建。
- * 只影响用户态，不动文章/段落/槽位/审核。
- */
+/** 幂等建服务端表 + 存量库补列（只增不删）。 */
 export function ensureServerSchema(db: Database): void {
-  const legacy = db
-    .query("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
-    .get() as { name: string } | undefined;
-  if (legacy) {
-    db.run("DROP TABLE IF EXISTS usage_log");
-    db.run("DROP TABLE IF EXISTS article_delivery");
-    db.run("DROP TABLE IF EXISTS device_sessions");
-    db.run("DROP TABLE IF EXISTS device_evictions");
-    db.run("DROP TABLE IF EXISTS admin_user");
-    db.run("DROP TABLE IF EXISTS users");
-  }
   for (const stmt of SERVER_DDL) {
     db.run(stmt);
+  }
+  const sessionCols = db.query(`PRAGMA table_info(device_sessions)`).all() as { name: string }[];
+  if (!sessionCols.some((c) => c.name === "device_name")) {
+    db.run(`ALTER TABLE device_sessions ADD COLUMN device_name TEXT`);
+  }
+  const usageCols = db.query(`PRAGMA table_info(usage_log)`).all() as { name: string }[];
+  if (!usageCols.some((c) => c.name === "phone")) {
+    db.run(`ALTER TABLE usage_log ADD COLUMN phone TEXT`);
   }
 }
 

@@ -10,12 +10,21 @@ import { ApiError } from "../response";
 import { accessLog, type AccessChannel } from "../services/server_log";
 import type { ApiEnv } from "./require_auth";
 
-/** 认证身份（供日志显示）：username；管理员标 admin: 前缀；否则 anon。 */
+/** 手机号打码（138****1035）：不足 7 位全掩；日志专用，不落完整号码。 */
+function maskPhone(phone: string): string {
+  if (phone.length < 7) return "*".repeat(phone.length);
+  return `${phone.slice(0, 3)}****${phone.slice(-4)}`;
+}
+
+/** 认证身份（供日志显示）：App 用户打码手机号；管理员标 admin: 前缀；否则 anon。 */
 function logUser(c: Context<ApiEnv>): string {
+  const appUser = c.get("appUser");
+  if (appUser) return maskPhone(appUser.phone);
+  const adminUser = c.get("adminUser");
+  if (adminUser) return `admin:${adminUser.username}`;
+  // 管理端签名头验签通过后写入（/admin 静态页或管理 API 未命中 adminUser 时）
   const identity = c.get("identity");
-  if (identity) {
-    return identity.role === "admin" ? `admin:${identity.username}` : identity.username;
-  }
+  if (identity) return `veritix:${identity.username}`;
   return "anon";
 }
 

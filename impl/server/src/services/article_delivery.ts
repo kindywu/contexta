@@ -5,7 +5,7 @@
 // 不足按 id ASC 补位「从未交付过」；仍不足返回剩余（不重复已读——空交付不记账，
 // ③ 单事务内完成冻结检查+选文+记账——并发同日双请求串行化（SQLite 写锁），
 // 后到者命中冻结检查返回首者结果；空交付不记账（同日可再投）。
-// 配额：min(count, contexta_user.quota_article_daily ?? DEFAULT_ARTICLE_QUOTA_DAILY)。
+// 配额：min(count, users.quota_article_daily ?? DEFAULT_ARTICLE_QUOTA_DAILY)。
 import type { Database } from "bun:sqlite";
 import type { Difficulty } from "../engine/schema";
 import { localDate } from "../engine/utils/time";
@@ -14,7 +14,8 @@ import { toArticleForApp, type ArticleForApp } from "./article_reader";
 export const DEFAULT_ARTICLE_QUOTA_DAILY = 5;
 
 export interface DeliveryArgs {
-  userId: string;
+  phone: string;
+  deviceId: string;
   difficulty: Difficulty;
   count: number;
   nowMs: number;
@@ -63,12 +64,12 @@ export function deliverArticles(db: Database, args: DeliveryArgs): DeliveryResul
     // 冻结集存在已删文章时按幸存者返回（order_index 1..N 重排，不保留账本 id 间隙）。
     const frozen = db
       .query(
-        `SELECT d.article_id FROM article_delivery d
+        `SELECT d.article_id FROM article_delivery_legacy d
          JOIN articles a ON a.id = d.article_id
-         WHERE d.user_id = ? AND d.difficulty = ? AND d.delivery_date = ?
+         WHERE d.phone = ? AND d.difficulty = ? AND d.delivery_date = ?
          ORDER BY d.id`,
       )
-      .all(args.userId, args.difficulty, deliveryDate) as { article_id: number }[];
+      .all(args.phone, args.difficulty, deliveryDate) as { article_id: number }[];
     if (frozen.length > 0) {
       return {
         deliveryDate,
@@ -80,18 +81,18 @@ export function deliverArticles(db: Database, args: DeliveryArgs): DeliveryResul
 
     // ② 全新交付
     const quotaRow = db
-      .query("SELECT quota_article_daily FROM contexta_user WHERE user_id = ?")
-      .get(args.userId) as { quota_article_daily: number | null } | undefined;
+      .query("SELECT quota_article_daily FROM users WHERE phone = ?")
+      .get(args.phone) as { quota_article_daily: number | null } | undefined;
     const quota = quotaRow?.quota_article_daily ?? DEFAULT_ARTICLE_QUOTA_DAILY;
     const count = Math.min(args.count, Math.max(quota, 0));
 
     const delivered = (
       db
         .query(
-          `SELECT DISTINCT article_id FROM article_delivery
-           WHERE user_id = ? AND difficulty = ?`,
+          `SELECT DISTINCT article_id FROM article_delivery_legacy
+           WHERE phone = ? AND difficulty = ?`,
         )
-        .all(args.userId, args.difficulty) as { article_id: number }[]
+        .all(args.phone, args.difficulty) as { article_id: number }[]
     ).map((r) => r.article_id);
     const cursor = delivered.length === 0 ? 0 : Math.max(...delivered);
 
@@ -116,12 +117,12 @@ export function deliverArticles(db: Database, args: DeliveryArgs): DeliveryResul
     if (chosen.length > 0) {
       const now = args.nowMs;
       const ins = db.query(
-        `INSERT INTO article_delivery
-           (user_id, difficulty, article_id, delivery_date, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO article_delivery_legacy
+           (phone, device_id, difficulty, article_id, delivery_date, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       );
       for (const id of chosen) {
-        ins.run(args.userId, args.difficulty, id, deliveryDate, now);
+        ins.run(args.phone, args.deviceId, args.difficulty, id, deliveryDate, now);
       }
     }
 

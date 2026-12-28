@@ -17,13 +17,14 @@ export function articlesRouter(db: Database, cfg: ServerConfig): Hono<ApiEnv> {
   app.use("/api/articles/delivery", requireAppAuth(db, cfg));
 
   app.get("/api/articles/delivery", (c) => {
-    const identity = c.get("identity")!;
+    const auth = c.get("appUser")!;
     const parsed = Difficulty.safeParse(c.req.query("difficulty"));
     if (!parsed.success) throw badRequest("difficulty 应为 LOW|MEDIUM|HIGH");
     const count = Number(c.req.query("count"));
     if (!Number.isInteger(count) || count < 1) throw badRequest("count 应为 ≥1 的整数");
     const { deliveryDate, articles } = deliverArticles(db, {
-      userId: identity.userId,
+      phone: auth.phone,
+      deviceId: auth.deviceId,
       difficulty: parsed.data,
       count,
       nowMs: Date.now(),
