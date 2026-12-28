@@ -81,6 +81,25 @@ class ArticleRepositoryImpl implements ArticleRepository {
   }
 
   @override
+  Future<List<Article>> getArticlesForBatch(int batchId) async =>
+      [for (final row in await _articleDao.getByBatch(batchId)) row.toModel()];
+
+  @override
+  Future<bool> reassignTodayBatch(
+    int batchId,
+    String refBatchDate,
+    int dailyCount,
+  ) async {
+    final n = await _dailyLearningDao.reassignBatchForDate(
+      _today(),
+      batchId,
+      refBatchDate,
+      dailyCount,
+    );
+    return n > 0;
+  }
+
+  @override
   Future<void> addReadSeconds(int articleId, int deltaSeconds) =>
       _articleDao.addReadSeconds(articleId, deltaSeconds);
 

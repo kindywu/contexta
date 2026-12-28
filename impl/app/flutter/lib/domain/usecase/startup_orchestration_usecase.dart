@@ -41,6 +41,8 @@ final class StartupReady extends StartupResult {
 ///    (difficulty, generatedOn=服务端 delivery_date 投放日) 建批次）→
 ///    [ArticleRepository.assignBatchForToday]
 ///    （dailyCountSnapshot = settings.dailyArticleCount）
+/// 4b. 今天已有 daily_learning 但指向空批次、且本次同步已写入今日批次 →
+///     [ArticleRepository.reassignTodayBatch] 改绑到同步批次（自愈，保留阅读进度）
 /// 5. 返回 [StartupReady]（携带本次同步批次数）
 ///
 /// 已删除（本地生成管道语义，见 B-T6 整体移除）：pipeline 阻塞检查、
@@ -75,9 +77,12 @@ class StartupOrchestrationUseCase {
 
     // 3. 每日同步（失败降级：warn + Ready(0)，不阻塞首页）
     var syncedBatches = 0;
+    var syncedArticles = 0;
     try {
       final result = await _syncArticles();
       syncedBatches = result.syncedBatches;
+      syncedArticles = result.syncedArticles;
+      debugPrint('[StartupOrch] sync ok: batches=$syncedBatches articles=$syncedArticles');
     } catch (e) {
       debugPrint('[StartupOrch] 同步失败，降级为本地模式: $e');
       return StartupReady(syncedBatches: 0);
@@ -87,17 +92,43 @@ class StartupOrchestrationUseCase {
     //    （同步批次 status=CURRENT；首页按 daily_learning.ref_batch_id
     //    取文章，不校验批次状态，CURRENT 可正常展示）
     final today = _timeProvider.todayDateString();
+    final todayBatch = await _articleRepository.getBatchByDifficultyAndDate(
+      settings.difficultyLevel,
+      today,
+    );
     final assigned = await _articleRepository.getAssignedBatchForDate(today);
     if (assigned == null) {
-      final todayBatch = await _articleRepository.getBatchByDifficultyAndDate(
-        settings.difficultyLevel,
-        today,
-      );
       if (todayBatch != null) {
         await _articleRepository.assignBatchForToday(
           todayBatch.id,
           todayBatch.generatedOn ?? today,
           settings.dailyArticleCount,
+        );
+      }
+      return StartupReady(syncedBatches: syncedBatches);
+    }
+
+    // 4b. 自愈：今天已有 daily_learning 但指向的批次没有文章，而本次同步已
+    //     成功写入今日对应批次 → 改绑 ref_batch_id 到同步批次。
+    //     旧本地生成管道迁移到服务端同步模型时，旧的今日分配记录不会自动
+    //     改绑，首页会一直停在「文章同步中」；此处仅改绑空批次，不丢阅读进度。
+    if (todayBatch != null &&
+        todayBatch.id != assigned.id &&
+        syncedBatches > 0) {
+      final assignedArticles =
+          await _articleRepository.getArticlesForBatch(assigned.id);
+      if (assignedArticles.isEmpty) {
+        final rebound = await _articleRepository.reassignTodayBatch(
+          todayBatch.id,
+          todayBatch.generatedOn ?? today,
+          settings.dailyArticleCount,
+        );
+        debugPrint(
+          '[StartupOrch] today batch rebound: ${assigned.id} -> ${todayBatch.id} ok=$rebound',
+        );
+      } else {
+        debugPrint(
+          '[StartupOrch] today batch kept: ${assigned.id} (${assignedArticles.length} articles)',
         );
       }
     }

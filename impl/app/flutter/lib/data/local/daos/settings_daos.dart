@@ -135,6 +135,22 @@ class DailyLearningDao {
   /// learning_date 为主键，重复插入抛 SqliteException（ABORT 语义）。
   Future<void> insert(DailyLearningsCompanion record) =>
       _db.into(_db.dailyLearnings).insert(record);
+
+  /// 改绑指定日期的分配批次（旧 daily_learning 指向空批次时自愈，
+  /// 不删除记录、不丢阅读进度）。返回受影响行数。
+  Future<int> reassignBatchForDate(
+    String learningDate,
+    int batchId,
+    String refBatchDate,
+    int dailyCount,
+  ) =>
+      (_db.update(_db.dailyLearnings)
+            ..where((t) => t.learningDate.equals(learningDate)))
+          .write(DailyLearningsCompanion(
+        refBatchId: Value(batchId),
+        refBatchDate: Value(refBatchDate),
+        dailyCountSnapshot: Value(dailyCount),
+      ));
 }
 
 /// daily_learning_log 表 DAO。

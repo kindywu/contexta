@@ -43,6 +43,13 @@ abstract interface class ArticleRepository {
   Future<bool> assignBatchForToday(
       int batchId, String refBatchDate, int dailyCount);
 
+  /// 读取指定批次内的文章（用于判断今日分配指向的批次是否为空）。
+  Future<List<Article>> getArticlesForBatch(int batchId);
+
+  /// 改绑今日分配指向的批次（仅当旧批次无文章时自愈，保留阅读进度）。
+  Future<bool> reassignTodayBatch(
+      int batchId, String refBatchDate, int dailyCount);
+
   /// 累加阅读秒数。
   Future<void> addReadSeconds(int articleId, int deltaSeconds);
 

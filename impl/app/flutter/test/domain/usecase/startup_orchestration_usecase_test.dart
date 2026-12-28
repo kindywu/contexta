@@ -5,6 +5,7 @@ import 'package:contexta/data/local/database.dart';
 import 'package:contexta/data/local/daos/article_daos.dart';
 import 'package:contexta/data/remote/dto/article_dto.dart';
 import 'package:contexta/data/sync/sync_articles_usecase.dart';
+import 'package:contexta/domain/model/article.dart';
 import 'package:contexta/domain/model/article_batch.dart';
 import 'package:contexta/domain/model/user_settings.dart';
 import 'package:contexta/domain/repository/article_repository.dart';
@@ -31,6 +32,10 @@ class FakeArticleRepository implements ArticleRepository {
   ArticleBatch? todayBatch;
 
   final List<String> assignCalls = [];
+  final List<String> reassignCalls = [];
+
+  /// 今日已分配批次内的文章（空 = 旧批次无文章，需自愈改绑）。
+  List<Article> assignedArticles = const [];
 
   @override
   Future<ArticleBatch?> getAssignedBatchForDate(String readDate) async =>
@@ -49,6 +54,20 @@ class FakeArticleRepository implements ArticleRepository {
     int dailyCount,
   ) async {
     assignCalls.add('$batchId:$refBatchDate:$dailyCount');
+    return true;
+  }
+
+  @override
+  Future<List<Article>> getArticlesForBatch(int batchId) async =>
+      assignedArticles;
+
+  @override
+  Future<bool> reassignTodayBatch(
+    int batchId,
+    String refBatchDate,
+    int dailyCount,
+  ) async {
+    reassignCalls.add('$batchId:$refBatchDate:$dailyCount');
     return true;
   }
 
@@ -120,6 +139,17 @@ ArticleBatch _batch(
   difficultyLevelSnapshot: 'LOW',
   generatedOn: generatedOn,
   lastUpdatedAt: '2026-08-01T21:25:42+08:00',
+);
+
+Article _article({required int batchId}) => Article(
+  id: batchId * 100,
+  batchId: batchId,
+  orderIndex: 1,
+  contentCategory: 'daily_conversation',
+  title: 'Test',
+  status: ArticleStatus.success,
+  accumulatedReadSeconds: 0,
+  readCompletedAt: null,
 );
 
 void main() {
@@ -233,7 +263,7 @@ void main() {
 
   // ─── 4. 今天已分配 → 不重复分配 ─────────────────────────────────────
 
-  test('今天已有 daily_learning → 不重复分配，仍 Ready', () async {
+  test('今天已有 daily_learning 且批次有文章 → 不重复分配也不改绑', () async {
     settings.settings = const UserSettings(
       isOnboarded: true,
       difficultyLevel: 'LOW',
@@ -246,6 +276,7 @@ void main() {
       generatedOn: '2026-07-31',
     );
     repo.todayBatch = _batch(3, BatchStatus.current, generatedOn: '2026-08-01');
+    repo.assignedArticles = [_article(batchId: 1)];
 
     final result = await useCase();
 
@@ -253,6 +284,50 @@ void main() {
     expect((result as StartupReady).syncedBatches, 2);
     expect(sync.calls, 1);
     expect(repo.assignCalls, isEmpty);
+    expect(repo.reassignCalls, isEmpty);
+  });
+
+  test('今天已有 daily_learning 但指向空批次 → 改绑到本次同步批次', () async {
+    settings.settings = const UserSettings(
+      isOnboarded: true,
+      difficultyLevel: 'LOW',
+      dailyArticleCount: 5,
+      serverToken: 'tok',
+    );
+    repo.assignedToday = _batch(
+      1,
+      BatchStatus.ready,
+      generatedOn: '2026-07-31',
+    );
+    repo.todayBatch = _batch(3, BatchStatus.current, generatedOn: '2026-08-01');
+    repo.assignedArticles = const [];
+
+    final result = await useCase();
+
+    expect(result, isA<StartupReady>());
+    expect(repo.assignCalls, isEmpty);
+    expect(repo.reassignCalls, ['3:2026-08-01:5']);
+  });
+
+  test('今天指向空批次但同步 0 批 → 不改绑（避免误绑空批次）', () async {
+    settings.settings = const UserSettings(
+      isOnboarded: true,
+      difficultyLevel: 'LOW',
+      dailyArticleCount: 5,
+      serverToken: 'tok',
+    );
+    sync.result = const SyncResult(
+      syncedBatches: 0,
+      syncedArticles: 0,
+      skippedAuth: false,
+    );
+    repo.assignedToday = _batch(1, BatchStatus.ready, generatedOn: '2026-07-31');
+    repo.todayBatch = _batch(3, BatchStatus.current, generatedOn: '2026-08-01');
+    repo.assignedArticles = const [];
+
+    await useCase();
+
+    expect(repo.reassignCalls, isEmpty);
   });
 
   // ─── 5. 同步失败 → Ready(0)（不阻塞首页） ───────────────────────────
