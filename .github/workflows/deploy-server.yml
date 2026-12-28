@@ -26,30 +26,28 @@ permissions:
   contents: read
 
 jobs:
+  # 在 Mac mini 上原生构建 arm64（QEMU 模拟构建需 20+ 分钟，原生仅需 ~1 分钟；
+  # 层缓存留在 Mac mini 本地，后续增量构建更快）。
   build-push:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64, contexta-home]
+    env:
+      ACR_REGISTRY: crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com
-          username: ${{ secrets.ACR_USERNAME }}
-          password: ${{ secrets.ACR_PASSWORD }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: impl/server
-          file: impl/server/Dockerfile
-          platforms: linux/arm64
-          push: true
-          tags: |
-            crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:latest-arm64
-            crpi-ui1m3okieeg995dg.cn-shenzhen.personal.cr.aliyuncs.com/contexta/contexta:1.0-arm64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Build and push arm64 image
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if command -v orb >/dev/null 2>&1; then orb start || true; fi
+          printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
           # ACR 个人版不接受 OCI attestation 的 empty manifest（vnd.oci.empty.v1+json → denied），必须关闭
-          provenance: false
-          sbom: false
+          docker buildx build --platform linux/arm64 --push \
+            --provenance=false --sbom=false \
+            -t "$ACR_REGISTRY/contexta/contexta:latest-arm64" \
+            -t "$ACR_REGISTRY/contexta/contexta:1.0-arm64" \
+            -f impl/server/Dockerfile impl/server
 
   # 部署到家中 Mac mini 上的自托管 runner（标签 contexta-home）。
   # Mac mini 只需出站访问 GitHub，无需公网 SSH、固定 IP 或端口映射。
