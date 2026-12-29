@@ -96,16 +96,23 @@ class ArticleDao {
             ..where((t) => t.serverArticleId.equals(serverArticleId)))
           .getSingleOrNull();
 
-  /// 同步更新服务端文章内容：title / orderIndex / contentCategory。
-  /// 不触碰 status / accumulatedReadSeconds 等本地状态（阅读进度不因
-  /// 服务端修订而重置）；段落由调用方先删后插（见 SyncArticlesUseCase）。
+  /// 同步更新服务端文章内容：batchId / title / orderIndex / contentCategory。
+  /// 不触碰 status / accumulatedReadSeconds / readCompletedAt / ttsVoiceId 等
+  /// 本地状态（阅读进度与音色不因服务端修订而重置）；段落由调用方先删后插
+  /// （见 SyncArticlesUseCase）。
+  ///
+  /// [batchId] 必须写：服务端可把旧文章再次投放到新的一天（同日冻结 / 未读
+  /// 补位），若本地行仍留在旧批次，新投放日的批次会为空，今日分配指向空批次
+  /// 会让首页一直停在「文章同步中」。改绑批次即让文章归属本次投放日。
   Future<void> updateSyncedArticle(
       int articleId,
-      {required String title,
+      {required int batchId,
+      required String title,
       required int orderIndex,
       required String contentCategory}) =>
       (_db.update(_db.articles)..where((t) => t.id.equals(articleId)))
           .write(ArticlesCompanion(
+        batchId: Value(batchId),
         title: Value(title),
         orderIndex: Value(orderIndex),
         contentCategory: Value(contentCategory),

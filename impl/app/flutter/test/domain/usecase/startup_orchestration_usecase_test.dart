@@ -116,7 +116,7 @@ class FakeSyncArticles extends SyncArticlesUseCase {
   /// 只读的内存库（SyncArticlesUseCase 构造需要，本 fake 的 call 被覆写不走库）。
   static final _db = AppDatabase.forTesting(NativeDatabase.memory());
 
-  final SyncResult result;
+  SyncResult result;
   Object? throwError;
   int calls = 0;
 

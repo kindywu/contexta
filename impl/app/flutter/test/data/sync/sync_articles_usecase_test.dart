@@ -253,6 +253,52 @@ void main() {
     expect(untouched.title, 'title-LOW-1');
   });
 
+  test('再次投放旧文章（同日冻结/未读补位）→ 改绑到本次投放批次，保留阅读进度', () async {
+    // 真实故障复现：服务端可把旧文章再次投放到新的一天（如 2026-12-29
+    // 仍投放 2026-10-25 投过的 id 183/191/192）。旧实现只更新文章正文不
+    // 改 batch_id，导致新批次为空、今日分配指向空批次、首页卡「文章同步中」。
+    final uc = buildUseCase(
+      () async => buildDelivery(
+        articles: buildDeliveryArticles(),
+        deliveryDate: '2026-10-25',
+      ),
+    );
+    await uc.call();
+    final oldBatch = (await db.select(db.articleBatches).get()).single;
+    final oldArticles = await db.select(db.articles).get();
+    await db.customStatement(
+      'UPDATE article SET accumulated_read_seconds = 120, '
+      "read_completed_at = '2026-10-26T10:00:00+08:00', tts_voice_id = 'LUNA' "
+      'WHERE server_article_id = 1',
+    );
+
+    final result = await buildUseCase(
+      () async => buildDelivery(
+        articles: buildDeliveryArticles(),
+        deliveryDate: '2026-12-29',
+      ),
+    ).call();
+    expect(result.syncedBatches, 1);
+    expect(result.syncedArticles, 3);
+
+    final batches = await db.select(db.articleBatches).get();
+    expect(batches, hasLength(2));
+    final newBatch = batches.singleWhere((b) => b.generatedOn == '2026-12-29');
+    expect(await articleDao.getByBatch(oldBatch.id), isEmpty,
+        reason: '旧批次不再持有文章，避免同一篇重复出现在两天');
+    final moved = await articleDao.getByBatch(newBatch.id);
+    expect(moved, hasLength(3), reason: '本次投放批次必须持有 3 篇文章');
+    expect(moved.map((a) => a.id).toSet(),
+        oldArticles.map((a) => a.id).toSet(),
+        reason: '复用原行而非重复插入');
+
+    final kept = moved.singleWhere((a) => a.serverArticleId == 1);
+    expect(kept.accumulatedReadSeconds, 120);
+    expect(kept.readCompletedAt, '2026-10-26T10:00:00+08:00');
+    expect(kept.ttsVoiceId, 'LUNA');
+    expect(kept.status, 'SUCCESS');
+  });
+
   test('段落 upsert：(article_id, order_index) 唯一——重复同步不重复、先删后插', () async {
     var data = buildDelivery(articles: buildDeliveryArticles());
     final uc = buildUseCase(() async => data);

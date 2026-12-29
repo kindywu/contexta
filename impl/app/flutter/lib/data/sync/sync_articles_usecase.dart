@@ -36,8 +36,10 @@ class SyncResult {
 /// - **空交付**：articles 为空 → 不建任何批次，直接返回 0/0（服务端说今天
 ///   没有投放，本地不产生空批次）；
 /// - **文章**：按 server_article_id = dto.id 查本地行 → 有则更新
-///   title/orderIndex/contentCategory（**不重置** accumulatedReadSeconds 等
-///   本地阅读状态）→ 无则 INSERT（status 'SUCCESS'、accumulatedReadSeconds 0；
+///   batchId/title/orderIndex/contentCategory（**不重置** accumulatedReadSeconds
+///   等本地阅读状态；batchId 改绑到本次投放批次，因服务端「同日冻结 / 未读补位」
+///   可把旧文章再次投放到新的一天，若留在旧批次则新投放批次为空、首页停在
+///   「文章同步中」）→ 无则 INSERT（status 'SUCCESS'、accumulatedReadSeconds 0；
 ///   本地文章无 retry 列——重试语义在服务端 regenerate_count）；
 /// - **段落**：先删该文章旧段落、再按 order_index 插入（(article_id,
 ///   order_index) 唯一索引保证重复同步不重复）；
@@ -151,6 +153,7 @@ class SyncArticlesUseCase {
         } else {
           await articleDao.updateSyncedArticle(
             existing.id,
+            batchId: batchId,
             title: dto.title,
             orderIndex: dto.orderIndex,
             contentCategory: dto.contentCategory,

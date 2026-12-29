@@ -177,8 +177,10 @@ void main() {
       expect((await dao.getByServerArticleId(7))!.id, id);
       expect(await dao.getByServerArticleId(999), isNull);
 
+      final newBatchId = await newBatch(generatedOn: '2026-08-02');
       await dao.updateSyncedArticle(
         id,
+        batchId: newBatchId,
         title: '新标题',
         orderIndex: 2,
         contentCategory: 'NEWS',
@@ -187,6 +189,7 @@ void main() {
       expect(row!.title, '新标题');
       expect(row.orderIndex, 2);
       expect(row.contentCategory, 'NEWS');
+      expect(row.batchId, newBatchId, reason: '再次投放需改绑到本次同步批次');
       // 本地阅读状态不因同步重置
       expect(row.accumulatedReadSeconds, 120);
       expect(row.status, 'SUCCESS');
@@ -210,9 +213,12 @@ void main() {
       // 只影响目标文章
       expect((await dao.getById(b))!.ttsVoiceId, isNull);
 
-      // 服务端内容同步只改 title/orderIndex/contentCategory，音色不被重置
+      // 服务端内容同步改 batchId/title/orderIndex/contentCategory，音色不被重置
       await dao.updateSyncedArticle(a,
-          title: '新标题', orderIndex: 3, contentCategory: 'NEWS');
+          batchId: batchId,
+          title: '新标题',
+          orderIndex: 3,
+          contentCategory: 'NEWS');
       expect((await dao.getById(a))!.ttsVoiceId, 'LUNA');
     });
 

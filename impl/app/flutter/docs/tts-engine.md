@@ -143,7 +143,7 @@ flowchart TD
 - 资产文件为二进制（onnx 模型、npz 音色、词典文本），无数据库实体。
 - 朗读音频缓存见 TtsCacheManager（**句子级** WAV，FIFO 50MB，表 `tts_cache`，缓存键含 `sentence_index` 与 `voice_id` 维度——见上文「缓存键 = 段落 + 句子 + 语速 + 音色」）。
 - 音色设置持久化在 `user_settings.tts_voice_id`（`TEXT NOT NULL`）：`'RANDOM'`（默认，随机）或音色 dbValue（大写枚举名）。开发期补列路径的 DEFAULT 也是 `'RANDOM'`（见 [database-schema.md](database-schema.md) 打开自愈一节）；已有库里的旧值（如 `'BELLA'`）**不迁移**——它是有效的固定音色，用户可在设置页切回「随机」。
-- 每篇文章的音色持久化在 `article.tts_voice_id`（`TEXT NULL`，音色 dbValue；NULL = 尚未分配）。只由本地的随机分配写入（`ArticleDao.setTtsVoice`），服务端内容同步（`updateSyncedArticle` 只改 title/orderIndex/contentCategory）不触碰该列，重新同步不会重置音色。
+- 每篇文章的音色持久化在 `article.tts_voice_id`（`TEXT NULL`，音色 dbValue；NULL = 尚未分配）。只由本地的随机分配写入（`ArticleDao.setTtsVoice`），服务端内容同步（`updateSyncedArticle` 只改 batchId/title/orderIndex/contentCategory）不触碰该列，重新同步不会重置音色。
 
 ## 错误处理与边界
 
